@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import urllib.error
 import urllib.request
@@ -1547,10 +1548,12 @@ def test_share_run_help_exposes_automatic_console_controls(capsys):
     assert exc.value.code == 0
     assert "--no-console" in output
     assert "--console-port" in output
+    assert "--console-secret-file" in output
     assert "local share web console" in output
 
 
-def test_share_run_console_starts_as_sidecar(tmp_path):
+@pytest.mark.parametrize(("interactive", "secret_file"), [(True, False), (False, False), (True, True), (False, True)])
+def test_share_run_console_starts_as_sidecar(tmp_path, monkeypatch, capsys, interactive, secret_file):
     create_mcp_share(
         tmp_path,
         provider="generic",
@@ -1560,15 +1563,75 @@ def test_share_run_console_starts_as_sidecar(tmp_path):
         validate=False,
     )
     args = share_run_args(console_port=0)
+    monkeypatch.setattr(share_console.sys.stderr, "isatty", lambda: interactive)
+    if secret_file:
+        args.console_secret_file = tmp_path / "console.key"
+        args.console_secret_file.write_text("test-console-token-only-in-file\n", encoding="utf-8")
+        args.console_secret_file.chmod(0o600)
     server = _start_share_run_console(tmp_path, args)
     try:
         assert server is not None
         html = read_text(f"{server.url}/")
+        if secret_file:
+            snapshot = read_json(
+                f"{server.url}/api/snapshot",
+                headers={share_console.CONSOLE_SECRET_HEADER: "test-console-token-only-in-file"},
+            )
+            assert snapshot["ok"] is True
     finally:
         _stop_share_run_console(server)
 
+    output = capsys.readouterr()
+    assert server.url in output.out
+    assert server.console_secret not in output.out
+    assert (server.console_secret in output.err) is (interactive and not secret_file)
+    if secret_file:
+        assert "uses the configured secret file" in output.out
+    elif not interactive:
+        assert "--console-secret-file" in output.out
     assert "snulbug share console" in html
     assert "Capability Requests" in html
+
+
+def test_invalid_console_secret_file_fails_without_exposing_its_value(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    secret_file = tmp_path / "console.key"
+    secret_file.write_text("not a valid console secret", encoding="utf-8")
+    secret_file.chmod(0o600)
+
+    assert simulator_main(["mcp", "share", "run", "--console-secret-file", str(secret_file)]) == 1
+
+    output = capsys.readouterr()
+    assert "console secret file must contain" in output.out
+    assert "not a valid console secret" not in output.out + output.err
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file permissions")
+def test_console_rejects_secret_file_accessible_to_other_users(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    secret_file = tmp_path / "console.key"
+    secret_file.write_text("test-console-token-only-in-file\n", encoding="utf-8")
+    secret_file.chmod(0o644)
+
+    assert simulator_main(["mcp", "share", "run", "--console-secret-file", str(secret_file)]) == 1
+
+    output = capsys.readouterr()
+    assert "must not grant access to group or other users" in output.out
+    assert "test-console-token-only-in-file" not in output.out + output.err
+
+
+def test_blocking_share_console_does_not_log_secret_when_redirected(tmp_path, monkeypatch, capsys):
+    server = ShareConsoleServer(directory=tmp_path)
+    monkeypatch.setattr(share_console, "ShareConsoleServer", lambda **kwargs: server)
+    monkeypatch.setattr(server, "start", lambda: None)
+    monkeypatch.setattr(server, "serve_forever", lambda: None)
+    monkeypatch.setattr(share_console.sys.stderr, "isatty", lambda: False)
+
+    assert share_console.run_share_console(tmp_path) == 0
+
+    output = capsys.readouterr()
+    assert server.url in output.out
+    assert server.console_secret not in output.out + output.err
 
 
 def test_share_console_can_start_and_stop_ngrok_agent(tmp_path, monkeypatch):
@@ -1980,10 +2043,13 @@ def test_share_run_without_session_starts_setup_wizard(tmp_path, monkeypatch):
     assert len(calls) == 1
 
 
-def test_share_run_setup_console_runs_selected_share(tmp_path, monkeypatch):
+def test_share_run_setup_console_runs_selected_share(tmp_path, monkeypatch, capsys):
     calls = []
 
     class FakeSetupServer:
+        console_secret = "fake-setup-console-secret"
+        console_secret_file = None
+
         def __init__(self, directory, **kwargs):
             self.directory = Path(directory) / ".snulbug" / "share"
             self.url = "http://127.0.0.1:0"
@@ -2004,6 +2070,7 @@ def test_share_run_setup_console_runs_selected_share(tmp_path, monkeypatch):
         calls.append(("run", Path(directory)))
 
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(share_console.sys.stderr, "isatty", lambda: False)
     monkeypatch.setattr("snulbug.share_console.ShareConsoleServer", FakeSetupServer)
     monkeypatch.setattr("snulbug.share.run_mcp_share", fake_run_mcp_share)
 
@@ -2014,6 +2081,9 @@ def test_share_run_setup_console_runs_selected_share(tmp_path, monkeypatch):
     assert ("start", share_dir) in calls
     assert ("run", share_dir) in calls
     assert ("stop", share_dir) in calls
+    output = capsys.readouterr()
+    assert "snulbug share setup wizard:" in output.out
+    assert FakeSetupServer.console_secret not in output.out + output.err
 
 
 def test_share_run_console_respects_no_console(tmp_path):
@@ -2029,6 +2099,8 @@ def test_setup_handoff_reuses_or_closes_preexisting_runtime(tmp_path, monkeypatc
     runs = []
 
     class FakeSetupServer:
+        console_secret_file = None
+
         def __init__(self, directory, **kwargs):
             self.directory = Path(directory)
             self.runtime = old_runtime

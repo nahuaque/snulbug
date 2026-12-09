@@ -902,11 +902,22 @@ def test_mcp_share_cloudflare_oauth_resource_profile_keeps_access_out_of_oauth_p
     assert checks["cloudflare.oauth_resource.anti_passthrough"]["status"] == "pass"
 
 
-def test_mcp_share_tailscale_funnel_public_profile_requires_bearer_and_lease(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("public_url", "hostname_ok"),
+    [
+        ("https://dev.tailnet.ts.net/mcp", True),
+        ("https://DEV.TAILNET.TS.NET.:8443/mcp", True),
+        ("https://dev.tailnet.ts.net.example.test/mcp", False),
+        ("http://dev.tailnet.ts.net/mcp", False),
+    ],
+)
+def test_mcp_share_tailscale_funnel_public_profile_requires_bearer_and_lease(
+    tmp_path, monkeypatch, public_url, hostname_ok
+):
     result = create_mcp_share(
         tmp_path,
         provider="tailscale",
-        public_url="https://dev.tailnet.ts.net/mcp",
+        public_url=public_url,
         token="share-secret",
         allowed_tools=["safe_read_file"],
         validate=False,
@@ -935,10 +946,10 @@ def test_mcp_share_tailscale_funnel_public_profile_requires_bearer_and_lease(tmp
     assert proxy_config["tunnel_provider"] == "tailscale"
     assert proxy_config["tailscale_profile"] == "funnel-public"
     assert proxy_config["lease_required"] is True
-    assert doctor["ok"] is True
+    assert doctor["ok"] is hostname_ok
     assert doctor["tailscale"]["profile"] == "funnel-public"
     assert checks["tailscale.profile.configured"]["status"] == "pass"
-    assert checks["tailscale.url.tsnet"]["status"] == "pass"
+    assert checks["tailscale.url.tsnet"]["status"] == ("pass" if hostname_ok else "fail")
     assert checks["tailscale.client.bearer"]["status"] == "pass"
     assert checks["tailscale.funnel_public.lease_required"]["status"] == "pass"
     assert checks["tailscale.funnel_public.active_lease"]["status"] == "pass"

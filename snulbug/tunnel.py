@@ -382,11 +382,14 @@ class TailscaleTunnelProvider(TunnelProvider):
         )
 
     def matches_request(self, headers: Mapping[str, str], public_url: str | None) -> bool:
-        host = (_host_from_url(public_url) or headers.get("x-forwarded-host") or headers.get("host") or "").lower()
-        return host.endswith(".ts.net") or ".ts.net" in host
+        hostname = _host_from_url(public_url)
+        if hostname is None:
+            authority = headers.get("x-forwarded-host") or headers.get("host")
+            hostname = _host_from_url(f"//{authority}") if authority else None
+        return is_tailscale_hostname(hostname)
 
     def audit_metadata(self, headers: Mapping[str, str], metadata: Mapping[str, Any]) -> dict[str, Any]:
-        return _drop_empty({"tsnet_host": bool((metadata.get("public_host") or "").endswith(".ts.net"))})
+        return _drop_empty({"tsnet_host": is_tailscale_hostname(metadata.get("public_host"))})
 
 
 class PinggyTunnelProvider(TunnelProvider):
@@ -1901,6 +1904,16 @@ def _host_from_url(value: str | None) -> str | None:
     return parsed.hostname
 
 
+def is_tailscale_hostname(hostname: str | None) -> bool:
+    """Recognize DNS names within the ts.net domain, not provider identity."""
+    host = (hostname or "").lower().removesuffix(".")
+    return (
+        len(host) <= 253
+        and host.endswith(".ts.net")
+        and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in host.split("."))
+    )
+
+
 def _infer_tunnel_provider(headers: Mapping[str, str], public_url: str | None) -> str:
     explicit_provider = headers.get("x-snulbug-tunnel-provider", "").lower()
     if explicit_provider in list_tunnel_providers():
@@ -2122,7 +2135,7 @@ def _provider_hint_check(
         ok = "pinggy" in hostname or "pinggy" in header_blob
         message = "public URL or response headers look like Pinggy"
     else:
-        ok = hostname.endswith(".ts.net") or ".ts.net" in hostname
+        ok = is_tailscale_hostname(hostname)
         message = "public URL looks like a Tailscale Funnel hostname"
     _add_check(checks, "public.provider_hint", ok, message, severity="warning", details={"hostname": hostname})
 

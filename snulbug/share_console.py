@@ -7,6 +7,7 @@ import json
 import os
 import re
 import secrets
+import sys
 import threading
 from collections import deque
 from collections.abc import Mapping, Sequence
@@ -20,6 +21,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .config import load_mcp_proxy_config
+from .credentials import FileCredentialBroker
 from .redaction import SECRET_REPLACEMENT, build_audit_event
 from .request_explanations import explain_request
 from .runtime import LuaRuntimeError, compile_lua_file, compile_lua_script
@@ -248,6 +250,7 @@ def run_share_console(
     timeout: float = 1.0,
     live_checks: bool = False,
     setup_only: bool = False,
+    console_secret_file: Path | None = None,
 ) -> int:
     """Run the blocking local share-session console."""
 
@@ -258,10 +261,10 @@ def run_share_console(
         timeout=timeout,
         live_checks=live_checks,
         setup_only=setup_only,
+        console_secret_file=console_secret_file,
     )
     server.start()
-    print(f"snulbug share console: {server.url}", flush=True)
-    print(f"snulbug share console secret: {server.console_secret}", flush=True)
+    announce_share_console(server)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -269,6 +272,17 @@ def run_share_console(
     finally:
         server.stop()
     return 0
+
+
+def announce_share_console(server: ShareConsoleServer, *, label: str = "share console") -> None:
+    """Keep the admin credential off redirected output and service logs."""
+    print(f"snulbug {label}: {server.url}", flush=True)
+    if server.console_secret_file is not None:
+        print("snulbug share console uses the configured secret file.", flush=True)
+    elif sys.stderr.isatty():
+        print(f"snulbug share console secret: {server.console_secret}", file=sys.stderr, flush=True)
+    else:
+        print("snulbug share console secret not printed; use --console-secret-file for unattended access.", flush=True)
 
 
 @dataclass
@@ -283,12 +297,20 @@ class ShareConsoleServer:
     setup_only: bool = False
     runtime: ShareRuntime | None = field(default=None, repr=False)
     console_secret: str = field(default_factory=lambda: secrets.token_urlsafe(18), repr=False)
+    console_secret_file: Path | None = field(default=None, repr=False, kw_only=True)
     _server: ThreadingHTTPServer | None = field(default=None, init=False, repr=False)
     _thread: threading.Thread | None = field(default=None, init=False, repr=False)
     _run_requested: threading.Event = field(default_factory=threading.Event, init=False, repr=False)
     _initial_health_share: str | None = field(default=None, init=False, repr=False)
     _runtime_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
     _owns_runtime: bool = field(default=False, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.console_secret_file is not None:
+            secret = FileCredentialBroker().resolve({"path": self.console_secret_file}, require_private=True)
+            if not re.fullmatch(r"[A-Za-z0-9_-]{24,256}", secret):
+                raise ValueError("console secret file must contain a random URL-safe token of 24 to 256 characters")
+            self.console_secret = secret
 
     @property
     def url(self) -> str:
@@ -8742,7 +8764,7 @@ def _console_html() -> str:
       const key = "snulbug-console-secret";
       const cached = window.sessionStorage ? window.sessionStorage.getItem(key) : "";
       if (cached) return cached;
-      const entered = window.prompt("Enter the snulbug share console secret printed in the terminal:");
+      const entered = window.prompt("Enter the snulbug share console secret from your terminal or configured file:");
       if (entered && window.sessionStorage) window.sessionStorage.setItem(key, entered);
       return entered || "";
     }

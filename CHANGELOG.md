@@ -6,6 +6,10 @@ The format is based on Keep a Changelog, and this project follows semantic versi
 
 ## [Unreleased]
 
+- Keep console secrets off redirected output and support a private secret file for unattended console access.
+- Match Tailscale provider hints and share readiness against the actual `.ts.net` domain.
+- Declare read-only CI permissions and group routine minor and patch dependency updates through Dependabot's uv support.
+
 ## [0.2.6] - 2026-10-24
 
 Trusted internal lease selection and gateway credential-boundary hardening.

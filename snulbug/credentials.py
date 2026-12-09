@@ -14,6 +14,7 @@ _CREDENTIAL_ERRORS = {
     "credential.missing": "credential source is missing",
     "credential.unreadable": "credential source cannot be read",
     "credential.not_regular_file": "credential source must be a regular file",
+    "credential.not_private": "credential file must not grant access to group or other users",
     "credential.too_large": "credential exceeds the 16384-byte limit",
     "credential.empty": "credential value is empty",
     "credential.invalid_encoding": "credential file must contain UTF-8 text",
@@ -141,7 +142,7 @@ class FileCredentialBroker(CredentialBroker):
             credential_path = base_dir / credential_path
         return {"path": str(credential_path)}
 
-    def resolve(self, credential: Mapping[str, Any]) -> str:
+    def resolve(self, credential: Mapping[str, Any], *, require_private: bool = False) -> str:
         path = Path(str(credential.get("path") or ""))
         try:
             # Nonblocking open prevents FIFOs from hanging a worker. Inspect the
@@ -151,6 +152,8 @@ class FileCredentialBroker(CredentialBroker):
                 info = os.fstat(source.fileno())
                 if not stat.S_ISREG(info.st_mode):
                     raise _credential_error("credential.not_regular_file")
+                if require_private and os.name == "posix" and info.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+                    raise _credential_error("credential.not_private")
                 if info.st_size > MAX_CREDENTIAL_BYTES:
                     raise _credential_error("credential.too_large")
                 raw = source.read(MAX_CREDENTIAL_BYTES + 1)

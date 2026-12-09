@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from snulbug import TunnelAuditConfig, build_tunnel_audit_metadata
 
 
@@ -45,6 +47,27 @@ def test_tunnel_audit_metadata_uses_explicit_provider_and_public_url():
     assert metadata["public_host"] == "dev.tailnet.ts.net"
     assert metadata["source_ip"] == "100.100.100.100"
     assert metadata["tailscale"] == {"tsnet_host": True}
+
+
+@pytest.mark.parametrize(
+    ("authority", "expected_provider"),
+    [
+        ("DEV.TAILNET.TS.NET.:8443", "tailscale"),
+        ("dev.tailnet.ts.net:443", "tailscale"),
+        ("dev.tailnet.ts.net.example.test", "generic"),
+        ("tailnet-ts.net", "generic"),
+        ("ts.net", "generic"),
+        ("first.example.test, dev.tailnet.ts.net", "generic"),
+    ],
+)
+def test_tunnel_audit_tailscale_inference_requires_a_tsnet_subdomain(authority, expected_provider):
+    metadata = build_tunnel_audit_metadata(
+        {"type": "http", "path": "/mcp", "headers": [(b"x-forwarded-host", authority.encode("ascii"))]}
+    )
+
+    assert metadata["provider"] == expected_provider
+    if expected_provider == "tailscale":
+        assert metadata["tailscale"]["tsnet_host"] is True
 
 
 def test_tunnel_audit_metadata_infers_pinggy_from_forwarded_host():

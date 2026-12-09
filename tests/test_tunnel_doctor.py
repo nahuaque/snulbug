@@ -10,6 +10,18 @@ import pytest
 
 from snulbug import doctor_tunnel, parse_tunnel_headers
 from snulbug.simulator import main as simulator_main
+from snulbug.tunnel import _provider_hint_check
+
+
+@pytest.mark.parametrize(
+    ("hostname", "status"),
+    [("dev.tailnet.ts.net", "pass"), ("dev.tailnet.ts.net.example.test", "warn")],
+)
+def test_tunnel_doctor_tailscale_provider_hint_uses_the_domain_suffix(hostname, status):
+    checks = []
+    _provider_hint_check(checks, provider="tailscale", url=f"https://{hostname}/mcp", probe=None)
+    assert checks[0]["id"] == "public.provider_hint"
+    assert checks[0]["status"] == status
 
 
 def test_tunnel_doctor_checks_local_proxy_and_log_growth(tmp_path):

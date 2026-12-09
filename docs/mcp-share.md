@@ -40,6 +40,15 @@ tunnel startup and supervision still run. Use `--console-port 0` to let the OS
 choose an available local console port. Other providers, including the default
 Holepunch peer bridge, remain externally managed.
 
+The console shows its generated admin secret only on an interactive terminal
+via stderr. It never writes the secret to redirected output or service logs.
+To use the console from an unattended run, pass `--console-secret-file /path/to/console-secret`
+and enter that file's value in the browser. Provision a random URL-safe token
+(for example, from `secrets.token_urlsafe(24)`) and restrict the file to the
+service user (mode `0600` or `0400` on POSIX). On POSIX, snulbug rejects files
+with group or other access bits. Restart the console to pick up a file change.
+Use `--no-console` for unattended shares that do not need the UI.
+
 Use `--no-tunnel` to disable automatic tunnel startup without disabling the
 console. The console's **Start tunnel** button can still start a managed tunnel
 explicitly. **Stop tunnel** keeps it stopped until an explicit start;

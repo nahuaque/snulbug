@@ -355,7 +355,7 @@ default `tunnel-safe` preset offers `project_readonly`, `project_search`,
 labels, while Lua enforces the actual tool, path, intent, and risk rules. The
 invite list stored in the share session is redacted; bearer and lease tokens are
 only shown in the create response or in the local share console after you enter
-the console secret printed by `snulbug mcp share run`.
+the console secret from your terminal or [private secret file](docs/mcp-share.md).
 
 After a session, inspect the logs:
 

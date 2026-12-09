@@ -1307,6 +1307,11 @@ def _add_share_run_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--console-host", default="127.0.0.1", help="local share console bind host")
     parser.add_argument("--console-port", type=int, default=8765, help="local share console bind port")
     parser.add_argument(
+        "--console-secret-file",
+        type=Path,
+        help="read the console secret from a private file for unattended access; never print it",
+    )
+    parser.add_argument(
         "--console-timeout",
         type=float,
         default=1.0,
@@ -2016,12 +2021,13 @@ def _start_share_run_console(directory: Path | None, args: argparse.Namespace, *
     console_dir = _share_run_console_directory(args, directory)
     if console_dir is None:
         return None
-    from ..share_console import DEFAULT_SHARE_CONSOLE_PORT, ShareConsoleServer
+    from ..share_console import DEFAULT_SHARE_CONSOLE_PORT, ShareConsoleServer, announce_share_console
 
     host = str(getattr(args, "console_host", "127.0.0.1"))
     port = int(getattr(args, "console_port", DEFAULT_SHARE_CONSOLE_PORT))
     timeout = float(getattr(args, "console_timeout", 1.0))
     live_checks = bool(getattr(args, "console_live_checks", False))
+    console_secret_file = getattr(args, "console_secret_file", None)
     server = ShareConsoleServer(
         directory=console_dir,
         host=host,
@@ -2029,6 +2035,7 @@ def _start_share_run_console(directory: Path | None, args: argparse.Namespace, *
         timeout=timeout,
         live_checks=live_checks,
         runtime=runtime,
+        console_secret_file=console_secret_file,
     )
     try:
         server.start()
@@ -2043,15 +2050,14 @@ def _start_share_run_console(directory: Path | None, args: argparse.Namespace, *
             timeout=timeout,
             live_checks=live_checks,
             runtime=runtime,
+            console_secret_file=console_secret_file,
         )
         try:
             server.start()
         except OSError as retry_exc:
             sys.stderr.write(f"snulbug share console disabled: {retry_exc}\n")
             return None
-    print(f"snulbug share console: {server.url}", flush=True)
-    if getattr(server, "console_secret", None):
-        print(f"snulbug share console secret: {server.console_secret}", flush=True)
+    announce_share_console(server)
     return server
 
 
@@ -2066,10 +2072,11 @@ def _run_share_setup_console(args: argparse.Namespace) -> int:
             "snulbug share run failed: no share directory or --config was provided and --no-console is set\n"
         )
         return 1
-    from ..share_console import DEFAULT_SHARE_CONSOLE_PORT, ShareConsoleServer
+    from ..share_console import DEFAULT_SHARE_CONSOLE_PORT, ShareConsoleServer, announce_share_console
 
     host = str(getattr(args, "console_host", "127.0.0.1"))
     port = int(getattr(args, "console_port", DEFAULT_SHARE_CONSOLE_PORT))
+    console_secret_file = getattr(args, "console_secret_file", None)
     server = ShareConsoleServer(
         directory=Path.cwd(),
         host=host,
@@ -2077,6 +2084,7 @@ def _run_share_setup_console(args: argparse.Namespace) -> int:
         timeout=float(getattr(args, "console_timeout", 1.0)),
         live_checks=False,
         setup_only=True,
+        console_secret_file=console_secret_file,
     )
     try:
         server.start()
@@ -2092,15 +2100,14 @@ def _run_share_setup_console(args: argparse.Namespace) -> int:
             timeout=float(getattr(args, "console_timeout", 1.0)),
             live_checks=False,
             setup_only=True,
+            console_secret_file=console_secret_file,
         )
         try:
             server.start()
         except OSError as retry_exc:
             sys.stderr.write(f"snulbug share setup console failed: {retry_exc}\n")
             return 1
-    print(f"snulbug share setup wizard: {server.url}", flush=True)
-    if getattr(server, "console_secret", None):
-        print(f"snulbug share console secret: {server.console_secret}", flush=True)
+    announce_share_console(server, label="share setup wizard")
     runtime = None
     try:
         while not server.wait_for_gateway_start(timeout=0.25):

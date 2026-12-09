@@ -65,6 +65,7 @@ from .tunnel import (
     DEFAULT_NGROK_INTERNAL_ENDPOINT_NAME,
     get_tunnel_provider,
     init_tunnel_provider,
+    is_tailscale_hostname,
     list_tunnel_providers,
 )
 
@@ -5420,8 +5421,7 @@ def _tailscale_url_is_tsnet(url: str | None) -> bool:
     if not isinstance(url, str) or not url:
         return False
     parsed = urlsplit(url)
-    host = parsed.hostname or ""
-    return parsed.scheme == "https" and (host.endswith(".ts.net") or ".ts.net" in host)
+    return parsed.scheme == "https" and is_tailscale_hostname(parsed.hostname)
 
 
 def _tailscale_auth_resource_matches_url(auth: Mapping[str, Any], url: str | None) -> bool:
