@@ -68,16 +68,12 @@ class AcmeShareDoctorCheck(ShareDoctorCheck):
                 {
                     "id": "acme.platform_policy_present",
                     "status": "pass" if ok else "fail",
-                    "message": "Acme platform policy is present"
-                    if ok
-                    else "Acme platform policy is missing",
+                    "message": "Acme platform policy is present" if ok else "Acme platform policy is missing",
                     "component": self.component,
                     "details": {"share": str(context.share_dir)},
                 }
             ],
-            recommendations=[]
-            if ok
-            else ["Run `acme policy sync` before sharing this MCP endpoint."],
+            recommendations=[] if ok else ["Run `acme policy sync` before sharing this MCP endpoint."],
             artifacts={"acme": {"policy_present": ok}},
         )
 
