@@ -70,6 +70,53 @@ def test_lua_policy_can_use_sqlite_state(tmp_path):
     assert value == "2"
 
 
+def test_sqlite_expired_read_does_not_remove_concurrent_refresh(tmp_path, monkeypatch):
+    from snulbug import state
+
+    reader = SQLiteStateStore(tmp_path / "policy.db")
+    writer = SQLiteStateStore(tmp_path / "policy.db")
+    try:
+        reader.put("key", "old", ttl=-1)
+        expired = state._expired
+
+        def refresh(deadline):
+            if expired(deadline):
+                writer.put("key", "fresh", ttl=60)
+                return True
+            return False
+
+        monkeypatch.setattr(state, "_expired", refresh)
+        assert reader.get("key") is None
+        assert writer.get("key") == "fresh"
+    finally:
+        reader.close()
+        writer.close()
+
+
+def test_rotating_buckets_expire_without_revisiting_keys(tmp_path, monkeypatch):
+    from snulbug import state
+
+    now = 0
+    monkeypatch.setattr(state.time, "time", lambda: now)
+    memory = MemoryStateStore()
+    sqlite = SQLiteStateStore(tmp_path / "policy.db")
+    try:
+        for store in (memory, sqlite):
+            now = 0
+            store.put("stable", "one", ttl=1)
+            assert store.cas("stable", "one", "two", ttl=600)
+            for now in range(500):
+                store.incr(f"bucket:{now}", ttl=2)
+            assert store.get("stable") == "two"
+        assert len(memory._items) == 3
+        assert sqlite._conn.execute("SELECT COUNT(*) FROM policy_state").fetchone()[0] < 70
+        for _ in range(500):
+            memory.incr("busy", ttl=600)
+        assert len(memory._expirations) < 80
+    finally:
+        sqlite.close()
+
+
 def test_state_limits_reject_excessive_operations_before_mutation():
     store = MemoryStateStore()
     middleware = LuaMiddleware(

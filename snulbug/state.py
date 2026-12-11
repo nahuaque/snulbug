@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import heapq
 import sqlite3
 import threading
 import time
@@ -135,10 +136,27 @@ class BoundedPolicyState:
 class MemoryStateStore:
     def __init__(self) -> None:
         self._items: dict[str, tuple[str, float | None]] = {}
+        self._expirations: list[tuple[float, str]] = []
         self._lock = threading.RLock()
+
+    def _expire(self) -> None:
+        # Rotating keys (rate-limit buckets, for example) may never be read again.
+        now = time.time()
+        for _ in range(32):
+            if not self._expirations or self._expirations[0][0] > now:
+                break
+            deadline, key = heapq.heappop(self._expirations)
+            current = self._items.get(key)
+            if current is not None and current[1] == deadline:
+                del self._items[key]
+        # Repeated TTL refreshes leave obsolete deadlines in the heap.
+        if len(self._expirations) > 2 * len(self._items) + 64:
+            self._expirations = [(ts, key) for key, (_, ts) in self._items.items() if ts is not None]
+            heapq.heapify(self._expirations)
 
     def get(self, key: str) -> str | None:
         with self._lock:
+            self._expire()
             item = self._items.get(key)
             if item is None:
                 return None
@@ -150,7 +168,11 @@ class MemoryStateStore:
 
     def put(self, key: str, value: str, *, ttl: float | None = None) -> None:
         with self._lock:
-            self._items[key] = (value, _expires_at(ttl))
+            self._expire()
+            deadline = _expires_at(ttl)
+            self._items[key] = (value, deadline)
+            if deadline is not None:
+                heapq.heappush(self._expirations, (deadline, key))
 
     def delete(self, key: str) -> bool:
         with self._lock:
@@ -160,7 +182,7 @@ class MemoryStateStore:
         with self._lock:
             current = self.get(key)
             value = int(current or "0") + amount
-            self._items[key] = (str(value), _expires_at(ttl))
+            self.put(key, str(value), ttl=ttl)
             return value
 
     def cas(self, key: str, expected: str | None, value: str, *, ttl: float | None = None) -> bool:
@@ -168,7 +190,7 @@ class MemoryStateStore:
             current = self.get(key)
             if current != expected:
                 return False
-            self._items[key] = (value, _expires_at(ttl))
+            self.put(key, value, ttl=ttl)
             return True
 
 
@@ -280,6 +302,11 @@ class SQLiteStateStore:
             """
         )
 
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS policy_expiry ON policy_state(expires_at) WHERE expires_at IS NOT NULL"
+        )
+        self._writes = 0
+
     def get(self, key: str) -> str | None:
         with self._lock:
             row = self._conn.execute("SELECT value, expires_at FROM policy_state WHERE key = ?", (key,)).fetchone()
@@ -287,12 +314,20 @@ class SQLiteStateStore:
                 return None
             value, expires_at = row
             if _expired(expires_at):
-                self._conn.execute("DELETE FROM policy_state WHERE key = ?", (key,))
+                # Another connection may have refreshed the key since our SELECT.
+                self._conn.execute("DELETE FROM policy_state WHERE key = ? AND expires_at = ?", (key, expires_at))
                 return None
             return str(value)
 
     def put(self, key: str, value: str, *, ttl: float | None = None) -> None:
         with self._lock:
+            self._writes += 1
+            if self._writes % 64 == 0:
+                self._conn.execute(
+                    "DELETE FROM policy_state WHERE rowid IN ("
+                    "SELECT rowid FROM policy_state WHERE expires_at <= ? ORDER BY expires_at LIMIT 128)",
+                    (time.time(),),
+                )
             self._conn.execute(
                 """
                 INSERT INTO policy_state(key, value, expires_at, updated_at)

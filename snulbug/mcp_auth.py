@@ -244,15 +244,31 @@ class RemoteIssuerMetadataCache:
 
 
 class TokenIntrospectionCache:
-    """Small in-process token introspection cache keyed by a token digest."""
+    """Bounded cache scoped to the issuing server and its introspection client."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, max_entries: int = 4096) -> None:
+        if max_entries < 1:
+            raise ValueError("max_entries must be positive")
+        self._max_entries = max_entries
         self._lock = threading.RLock()
-        self._entries: dict[str, dict[str, Any]] = {}
+        self._entries: dict[tuple[Any, ...], dict[str, Any]] = {}
         self._metrics = _new_cache_metrics()
 
+    def _prune(self, now: float) -> None:
+        for key in [key for key, item in self._entries.items() if item["expires_at"] <= now]:
+            del self._entries[key]
+
     def get(self, token: str, *, config: OAuthResourceConfig, force_refresh: bool = False) -> dict[str, Any]:
-        key = _token_cache_key(token)
+        key = (
+            config.profile_id,
+            config.issuer,
+            config.issuer_metadata_url,
+            config.introspection_endpoint,
+            config.introspection_client_id,
+            config.introspection_client_secret_env,
+            config.introspection_cache_seconds,
+            _token_cache_key(token),
+        )
         now = time.monotonic()
         with self._lock:
             entry = self._entries.get(key)
@@ -274,13 +290,21 @@ class TokenIntrospectionCache:
             raise
         expires_at = _introspection_cache_expiry(response, now=now, ttl_seconds=config.introspection_cache_seconds)
         with self._lock:
-            self._entries[key] = {"response": dict(response), "expires_at": expires_at, "fetched_at": now}
+            current = time.monotonic()
+            self._entries.pop(key, None)
+            if expires_at > current:
+                if len(self._entries) >= self._max_entries:
+                    self._prune(current)
+                if len(self._entries) >= self._max_entries:
+                    del self._entries[next(iter(self._entries))]
+                self._entries[key] = {"response": dict(response), "expires_at": expires_at, "fetched_at": now}
             _record_cache_fetch(self._metrics, force_refresh=force_refresh)
         return response
 
     def snapshot(self) -> dict[str, Any]:
         now = time.monotonic()
         with self._lock:
+            self._prune(now)
             expires_in = [
                 max(0.0, float(entry.get("expires_at", 0.0)) - now)
                 for entry in self._entries.values()

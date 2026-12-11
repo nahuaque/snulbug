@@ -2943,7 +2943,8 @@ class OAuthResourceMiddleware:
             body, replay_receive = await _capture_body(receive)
 
         _ensure_scope_state(scope)
-        decision = evaluate_oauth_request(scope, config=self.config, body=body)
+        # Discovery, key refresh, introspection and shared replay checks can all block.
+        decision = await asyncio.to_thread(evaluate_oauth_request, scope, config=self.config, body=body)
         auth_metadata = dict(decision.metadata)
         auth_metadata["runtime"] = auth_runtime_summary(self.config)
         if decision.allowed:

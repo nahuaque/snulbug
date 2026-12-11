@@ -1306,6 +1306,62 @@ def test_reverse_proxy_oauth_refreshes_remote_jwks_on_key_rotation(tmp_path):
     assert records[-1]["metadata"]["auth"]["runtime"]["caches"]["jwks"]["refreshes"] == 1
 
 
+def test_introspection_is_issuer_scoped_and_off_the_event_loop(tmp_path, monkeypatch):
+    cache = TokenIntrospectionCache()
+    profiles = tuple(
+        OAuthResourceConfig(
+            mode="oauth-resource",
+            issuer=issuer,
+            resource="https://gateway.test/mcp",
+            token_validation="introspection",
+            introspection_cache=cache,
+            introspection_endpoint=issuer + "/introspect",
+        )
+        for issuer in ("https://first.test", "https://second.test")
+    )
+    calls = []
+    caller = threading.get_ident()
+
+    def fetch(token, *, config):
+        calls.append((config.issuer, threading.get_ident()))
+        return {"active": config is profiles[1], "sub": "user-1", "iss": config.issuer, "aud": config.resource}
+
+    monkeypatch.setattr("snulbug.mcp_auth._fetch_token_introspection", fetch)
+    server, seen = start_upstream()
+    try:
+        app = create_proxy_application(
+            f"http://127.0.0.1:{server.server_port}",
+            write_oauth_context_policy(tmp_path),
+            auth_config=OAuthResourceConfig(mode="oauth-resource", resource=profiles[0].resource, profiles=profiles),
+        )
+        for _ in range(2):
+            sent = run_asgi(
+                app,
+                headers=[(b"authorization", b"Bearer test-opaque")],
+                body=b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
+            )
+            assert sent[0]["status"] == 200
+        assert seen["count"] == 2
+        assert [issuer for issuer, _ in calls] == [profile.issuer for profile in profiles]
+        assert all(thread != caller for _, thread in calls)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_introspection_cache_evicts_expired_and_limits_live_entries(monkeypatch):
+    now = 0
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    monkeypatch.setattr("snulbug.mcp_auth._fetch_token_introspection", lambda token, config: {"active": True})
+    cache = TokenIntrospectionCache(max_entries=2)
+    config = OAuthResourceConfig(introspection_cache_seconds=10)
+    for token in ("a", "b", "c"):
+        cache.get(token, config=config)
+    assert cache.snapshot()["entries"] == 2
+    now = 11
+    assert cache.snapshot()["entries"] == 0
+
+
 def test_reverse_proxy_oauth_introspects_and_caches_opaque_tokens(tmp_path):
     server, seen = start_upstream()
     introspection_server = ThreadingHTTPServer(("127.0.0.1", 0), IntrospectionHandler)
