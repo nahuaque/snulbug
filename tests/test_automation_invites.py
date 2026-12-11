@@ -23,7 +23,7 @@ from snulbug import (
 )
 from snulbug.config import load_mcp_proxy_config
 from snulbug.proxy import proxy_config_run_kwargs
-from snulbug.share import cleanup_mcp_share_invites
+from snulbug.share import cleanup_mcp_share_invites, share_inspector_setup
 from snulbug.simulator import main as cli_main
 
 
@@ -124,7 +124,44 @@ def test_automation_uses_same_lease_and_stores_no_plaintext_secrets(tmp_path, cl
     assert listed["invitations"][0]["lease_expires_at"] == renewed["lease"]["expires_at"]
     packet = list_mcp_share_invites(tmp_path, include_setup=True)["invitations"][0]
     assert packet["headers"]["x-snulbug-lease"] == renewed["token"]
+    inspector = share_inspector_setup(tmp_path, invite_id=invite["invite"]["id"], include_secrets=True)
+    assert renewed["token"] in json.dumps(inspector["mcp_inspector"])
+    assert invite["lease_token"] not in json.dumps(inspector["mcp_inspector"])
     assert packet["setup_snippets"]["automation"]["env"]["SNULBUG_RENEWAL_TOKEN"] == invite["renewal_token"]
+
+
+def test_exhausted_budget_is_inactive_for_both_invite_and_lease(tmp_path, clock):
+    invite = automation(tmp_path, max_calls=1)
+    assert use(tmp_path, invite["lease_token"])[0]
+    listing = list_mcp_share_invites(tmp_path, include_setup=True)
+    assert listing["summary"]["active"] == 0
+    assert not listing["invitations"][0]["setup_available"]
+    lease = leases.list_leases(tmp_path / "leases.json")["leases"][-1]
+    assert not lease["active"] and not lease["renewal"]["active"]
+
+
+def test_invite_mutations_serialize_without_lost_credentials(tmp_path):
+    automation(tmp_path)
+
+    def create(i):
+        return create_mcp_share_invite(tmp_path, recipient=str(i), task="test")["invite"]["id"]
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        ids = set(pool.map(create, range(8)))
+    listing = list_mcp_share_invites(tmp_path, include_setup=True)
+    assert len(listing["invitations"]) == 9
+    assert ids <= {item["id"] for item in listing["invitations"] if item["setup_available"]}
+
+
+def test_cleanup_stops_on_invalid_storage(tmp_path):
+    automation(tmp_path)
+    session = tmp_path / ".snulbug" / "share" / "session.json"
+    original = session.read_bytes()
+    (session.parent / "invite-secrets.json").write_text("{")
+    with pytest.raises(ValueError):
+        cleanup_mcp_share_invites(tmp_path, stale_active=True)
+    assert original == session.read_bytes()
+    assert leases.list_leases(tmp_path / "leases.json")["leases"][-1]["active"]
 
 
 def test_retries_are_idempotent_and_previous_token_has_bounded_overlap(tmp_path, clock):

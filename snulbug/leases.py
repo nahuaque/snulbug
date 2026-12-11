@@ -830,9 +830,14 @@ def _find_lease(store: Mapping[str, Any], token: str) -> dict[str, Any] | None:
     return None
 
 
+def _budget_available(lease: Mapping[str, Any]) -> bool:
+    limit = lease.get("max_calls")
+    return not isinstance(limit, int) or int(lease.get("use_count") or 0) < limit
+
+
 def _lease_view(lease: Mapping[str, Any]) -> dict[str, Any]:
     expires_at = _parse_time(lease.get("expires_at"))
-    active = bool(not lease.get("revoked_at") and expires_at is not None and expires_at > _now())
+    active = not lease.get("revoked_at") and expires_at is not None and expires_at > _now() and _budget_available(lease)
     invite_metadata = _lease_invite_metadata(lease.get("invite"))
     return {
         "id": lease.get("id"),
@@ -871,7 +876,11 @@ def _renewal_view(lease: Mapping[str, Any]) -> dict[str, Any]:
     ttl = float(renewal.get("lease_ttl_seconds") or 0)
     return {
         "active": bool(
-            not lease.get("revoked_at") and not renewal.get("revoked_at") and until is not None and until > _now()
+            not lease.get("revoked_at")
+            and not renewal.get("revoked_at")
+            and until is not None
+            and until > _now()
+            and _budget_available(lease)
         ),
         "revoked_at": renewal.get("revoked_at"),
         "authorization_expires_at": renewal.get("authorization_expires_at"),

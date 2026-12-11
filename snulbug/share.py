@@ -13,6 +13,7 @@ import tempfile
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
+from functools import wraps
 from pathlib import Path
 from typing import Any
 from urllib.parse import SplitResult, urlencode, urlsplit
@@ -24,7 +25,13 @@ from .fabric_members import DEFAULT_FABRIC_MEMBER_REGISTRY_KEY, register_fabric_
 from .gateway_templates import GatewayTemplate, render_gateway_toml
 from .http_mounts import ShareHttpMountsDoctorCheck, cached_http_mounts, http_mount_contracts
 from .inspection import format_mcp_inspection_report, inspect_mcp_log
-from .leases import LEASE_RENEWAL_HEADER, LEASE_RENEWAL_METHOD, create_lease, lease_token_for_renewal
+from .leases import (
+    LEASE_RENEWAL_HEADER,
+    LEASE_RENEWAL_METHOD,
+    _store_transaction,
+    create_lease,
+    lease_token_for_renewal,
+)
 from .mcp_tasks import task_support_summary
 from .ngrok_drift import ShareNgrokDoctorCheck, cached_ngrok_inspection
 from .presets import DEFAULT_ALLOWED_PATHS, DEFAULT_ALLOWED_TOOLS, McpPolicyOptions, generate_mcp_preset
@@ -1147,6 +1154,17 @@ def cleanup_mcp_share_leases(directory: str | Path = ".") -> dict[str, Any]:
     }
 
 
+def _invite_transaction(function):
+    @wraps(function)
+    def locked(directory=".", **kwargs):
+        # Share the lease store's cross-process locking protocol, not its lock file.
+        with _store_transaction(share_session_model_path(directory)):
+            return function(directory, **kwargs)
+
+    return locked
+
+
+@_invite_transaction
 def create_mcp_share_invite(
     directory: str | Path = ".",
     *,
@@ -1286,22 +1304,30 @@ def create_mcp_share_invite(
             "renewal": lease.get("renewal"),
         }
     )
-    session_model = _record_share_invite(share_dir, session_model, invite)
-    _record_share_invite_secret(
-        share_dir,
-        invite_id,
-        {
-            "schema": "snulbug.share.invite-secret.v1",
-            "invite_id": invite_id,
-            "created_at": now,
-            "recipient": recipient,
-            "headers": headers,
-            "bearer_token": bearer_token,
-            "lease_token": lease_token,
-            "setup_snippets": snippets,
-            "renewal_token": renewal_token,
-        },
-    )
+    saved_secret = False
+    try:
+        _record_share_invite_secret(
+            share_dir,
+            invite_id,
+            {
+                "schema": "snulbug.share.invite-secret.v1",
+                "invite_id": invite_id,
+                "created_at": now,
+                "recipient": recipient,
+                "headers": headers,
+                "bearer_token": bearer_token,
+                "lease_token": lease_token,
+                "setup_snippets": snippets,
+                "renewal_token": renewal_token,
+            },
+        )
+        saved_secret = True
+        session_model = _record_share_invite(share_dir, session_model, invite)
+    except Exception:
+        revoke_mcp_share_lease(share_dir, lease_id=lease["id"])
+        if saved_secret:
+            _remove_share_invite_secret(share_dir, invite_id)
+        raise
     return {
         "ok": True,
         "share": str(share_dir),
@@ -1390,7 +1416,6 @@ def share_inspector_setup(
         client_name = str(selected_invite.get("client_name") or client_name)
         client_url = str(selected_invite.get("client_url") or client_url)
         headers = _share_inspector_invite_headers(
-            share_dir,
             selected_invite,
             include_secrets=include_secrets,
         )
@@ -1479,6 +1504,7 @@ def _share_acceptance_doctor_checks(
     }
 
 
+@_invite_transaction
 def revoke_mcp_share_invite(
     directory: str | Path = ".",
     *,
@@ -1507,16 +1533,16 @@ def revoke_mcp_share_invite(
     from .leases import revoke_invite_renewal
 
     revoke_invite_renewal(_share_capability_lease_file(share_dir, session_model, _manifest), invite_id)
+    lease_result = None
+    lease_id = invite.get("lease_id")
+    if revoke_lease and isinstance(lease_id, str) and lease_id:
+        lease_result = revoke_mcp_share_lease(share_dir, lease_id=lease_id)
     invitations["items"] = items
     invitations["summary"] = _share_invite_summary(items)
     model = json.loads(json.dumps(dict(session_model), default=str))
     model["invitations"] = invitations
     write_share_session_model(share_dir, model, force=True)
     _remove_share_invite_secret(share_dir, invite_id)
-    lease_result = None
-    lease_id = invite.get("lease_id")
-    if revoke_lease and isinstance(lease_id, str) and lease_id:
-        lease_result = revoke_mcp_share_lease(share_dir, lease_id=lease_id)
     return {
         "ok": True,
         "share": str(share_dir),
@@ -1528,6 +1554,7 @@ def revoke_mcp_share_invite(
     }
 
 
+@_invite_transaction
 def cleanup_mcp_share_invites(
     directory: str | Path = ".",
     *,
@@ -7253,6 +7280,9 @@ def _share_invitation_connection_statuses(
         invite_id = str(item.get("id") or "")
         lease_id = str(item.get("lease_id") or "")
         lease = _mapping(leases_by_id.get(lease_id))
+        item["active"] = not item.get("revoked_at") and bool(
+            lease.get("active") or _mapping(lease.get("renewal")).get("active")
+        )
         if lease.get("renewal"):
             item["renewal"] = dict(_mapping(lease.get("renewal")))
             item["lease_expires_at"] = lease.get("expires_at")
@@ -7262,7 +7292,7 @@ def _share_invitation_connection_statuses(
         enriched.append(item)
     result = dict(invitations)
     result["items"] = enriched
-    result["summary"] = dict(_mapping(invitations.get("summary"))) or _share_invite_summary(enriched)
+    result["summary"] = _share_invite_summary(enriched)
     result["connection_summary"] = _share_invitation_connection_summary(enriched)
     return result
 
@@ -9708,15 +9738,12 @@ def _mcp_inspector_header_args(headers: Mapping[str, str]) -> str:
 
 
 def _share_inspector_invite_headers(
-    share_dir: Path,
     invite: Mapping[str, Any],
     *,
     include_secrets: bool,
 ) -> dict[str, str]:
     if include_secrets:
-        store = _load_share_invite_secret_store(share_dir)
-        secret_payload = _mapping(_mapping(store.get("invitations")).get(str(invite.get("id") or "")))
-        headers = _string_mapping(_mapping(secret_payload.get("headers")))
+        headers = _string_mapping(_mapping(invite.get("headers")))
         if headers:
             return headers
     lease_header = str(invite.get("lease_header") or "x-snulbug-lease")
@@ -9795,27 +9822,16 @@ def _share_invite_secret_store_path(share_dir: Path) -> Path:
 
 def _load_share_invite_secret_store(share_dir: Path) -> dict[str, Any]:
     path = _share_invite_secret_store_path(share_dir)
-    if not path.is_file():
-        return {
-            "schema": "snulbug.share.invite-secret-store.v1",
-            "invitations": {},
-        }
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except FileNotFoundError:
         return {
             "schema": "snulbug.share.invite-secret-store.v1",
             "invitations": {},
         }
-    if not isinstance(payload, Mapping):
-        return {
-            "schema": "snulbug.share.invite-secret-store.v1",
-            "invitations": {},
-        }
-    store = dict(payload)
-    if not isinstance(store.get("invitations"), Mapping):
-        store["invitations"] = {}
-    return store
+    if not isinstance(payload, dict) or not isinstance(payload.get("invitations"), dict):
+        raise ValueError("invalid invite secret store")
+    return payload
 
 
 def _write_share_invite_secret_store(share_dir: Path, store: Mapping[str, Any]) -> None:
@@ -9851,10 +9867,7 @@ def _share_active_lease_ids(
 ) -> set[str]:
     from .leases import list_leases
 
-    try:
-        listed = list_leases(_share_capability_lease_file(share_dir, session_model, manifest))
-    except Exception:
-        return set()
+    listed = list_leases(_share_capability_lease_file(share_dir, session_model, manifest))
     return {
         str(lease.get("id"))
         for lease in _sequence(listed.get("leases"))
@@ -9915,7 +9928,7 @@ def _attach_share_invite_secrets(
         invite = dict(_mapping(item))
         invite_id = str(invite.get("id") or "")
         secret_payload = _mapping(secrets_by_invite.get(invite_id))
-        if invite_id and not invite.get("revoked_at") and secret_payload:
+        if invite_id and invite.get("active") and secret_payload:
             invite["setup_available"] = True
             if isinstance(secret_payload.get("headers"), Mapping):
                 invite["headers"] = dict(_mapping(secret_payload.get("headers")))
@@ -9962,7 +9975,7 @@ def _share_invite_summary(items: Sequence[Mapping[str, Any]]) -> dict[str, int]:
     revoked = sum(1 for item in items if item.get("revoked_at"))
     return {
         "total": total,
-        "active": total - revoked,
+        "active": sum(not item.get("revoked_at") and item.get("active", True) for item in items),
         "revoked": revoked,
     }
 

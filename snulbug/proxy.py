@@ -301,7 +301,12 @@ class ReverseProxyApp:
 
         body = await _read_body(receive)
         request = _jsonrpc_request(body)
-        lease_allowed, lease_metadata = enforce_mcp_lease_policy(
+        schema_allowed, schema_request_metadata = enforce_mcp_request_schema_policy(
+            request, config=self.schema_policy, tool_schema_store=self.tool_schema_store
+        )
+        # Preserve lease denial precedence without spending a call on invalid arguments.
+        check_lease = enforce_mcp_lease_policy if schema_allowed else preview_mcp_lease_policy
+        lease_allowed, lease_metadata = check_lease(
             request,
             scope,
             config=self.lease_policy,
@@ -325,11 +330,6 @@ class ReverseProxyApp:
                 body=response["body"],
             )
             return
-        schema_allowed, schema_request_metadata = enforce_mcp_request_schema_policy(
-            request,
-            config=self.schema_policy,
-            tool_schema_store=self.tool_schema_store,
-        )
         if not schema_allowed and isinstance(request, Mapping):
             response = mcp_schema_error_response(request, schema_request_metadata)
             _set_proxy_metadata(
@@ -1500,7 +1500,11 @@ class McpFacadeProxyApp:
             )
             return
 
-        lease_allowed, lease_metadata = enforce_mcp_lease_policy(
+        schema_allowed, schema_request_metadata = enforce_mcp_request_schema_policy(
+            request, config=self.schema_policy, tool_schema_store=self.tool_schema_store
+        )
+        check_lease = enforce_mcp_lease_policy if schema_allowed else preview_mcp_lease_policy
+        lease_allowed, lease_metadata = check_lease(
             request,
             scope,
             config=self.lease_policy,
@@ -1530,11 +1534,6 @@ class McpFacadeProxyApp:
             )
             return
 
-        schema_allowed, schema_request_metadata = enforce_mcp_request_schema_policy(
-            request,
-            config=self.schema_policy,
-            tool_schema_store=self.tool_schema_store,
-        )
         if not schema_allowed:
             response = mcp_schema_error_response(request, schema_request_metadata)
             _set_proxy_metadata(

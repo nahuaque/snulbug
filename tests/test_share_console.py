@@ -823,12 +823,12 @@ def test_share_console_serves_dashboard_and_approves_capability_request(tmp_path
     )
     assert invite_revoked["ok"] is True
     assert invite_revoked["lease_revoked"] is True
-    assert invite_snapshot["status"]["invitations"]["summary"] == {"total": 0, "active": 0, "revoked": 0}
-    assert invite_snapshot["status"]["invitations"]["items"] == []
+    assert invite_snapshot["status"]["invitations"]["summary"] == {"total": 1, "active": 0, "revoked": 1}
+    assert not invite_snapshot["status"]["invitations"]["items"][0]["setup_available"]
     assert "share-secret" not in json.dumps(invite_snapshot)
     assert "sbl_" not in json.dumps(invite_snapshot)
     assert invite_cleanup["ok"] is True
-    assert invite_cleanup["removed_count"] == 0
+    assert invite_cleanup["removed_count"] == 1
     assert lease_cleanup["ok"] is True
     assert lease_cleanup["removed_count"] >= 1
     assert cleanup_snapshot["status"]["invitations"]["summary"]["revoked"] == 0
@@ -893,7 +893,7 @@ def test_share_console_rejects_invite_when_handoff_is_not_ready(tmp_path, monkey
     assert rejected.value.code == 409
 
 
-def test_share_console_deletes_stale_active_invites_before_rendering(tmp_path):
+def test_share_console_refresh_does_not_revoke_invites_when_setup_missing(tmp_path):
     create_mcp_share(
         tmp_path,
         provider="generic",
@@ -917,9 +917,9 @@ def test_share_console_deletes_stale_active_invites_before_rendering(tmp_path):
     finally:
         server.stop()
 
-    assert snapshot["status"]["invitations"]["summary"] == {"total": 0, "active": 0, "revoked": 0}
-    assert snapshot["status"]["invitations"]["items"] == []
-    assert load_share_session_model(tmp_path)["invitations"]["items"] == []
+    assert snapshot["status"]["invitations"]["summary"] == {"total": 1, "active": 1, "revoked": 0}
+    assert snapshot["status"]["invitations"]["items"][0]["setup_available"] is False
+    assert len(load_share_session_model(tmp_path)["invitations"]["items"]) == 1
 
 
 def test_share_console_promotes_policy_lifecycle_from_browser(tmp_path, monkeypatch):

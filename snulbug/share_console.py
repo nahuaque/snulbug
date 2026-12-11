@@ -400,7 +400,6 @@ class ShareConsoleServer:
                 _send_json(handler, 200, share_capability_requests(self.directory, status=status))
                 return
             if path == "/api/invites":
-                _cleanup_console_stale_invites(self.directory)
                 query = parse_qs(parsed.query)
                 include_revoked = (_first(query.get("include_revoked")) or "true").lower() not in {"0", "false", "no"}
                 result = list_mcp_share_invites(
@@ -534,7 +533,6 @@ class ShareConsoleServer:
                 _send_json(handler, 200, _redact_console_payload(result))
                 return
             if path == "/api/health/check":
-                _cleanup_console_stale_invites(self.directory)
                 snapshot = _with_console_invite_setups(
                     self.directory,
                     build_share_console_snapshot(self.directory, timeout=self.timeout, live_checks=True),
@@ -619,7 +617,7 @@ class ShareConsoleServer:
                 _send_json(handler, 200, result)
                 return
             if path == "/api/invites/cleanup-revoked":
-                result = cleanup_mcp_share_invites(self.directory, stale_active=True)
+                result = cleanup_mcp_share_invites(self.directory)
                 _send_json(handler, 200, _redact_console_payload(result))
                 return
             invite_prefix = "/api/invites/"
@@ -692,7 +690,6 @@ class ShareConsoleServer:
     def snapshot(self) -> dict[str, Any]:
         if self.setup_only:
             return build_share_setup_console_snapshot(self.directory)
-        _cleanup_console_stale_invites(self.directory)
         share_key = str(self.directory.resolve(strict=False))
         if self.live_checks:
             snapshot = build_share_console_snapshot(
@@ -787,13 +784,6 @@ def _with_console_invite_setups(directory: str | Path, snapshot: Mapping[str, An
         "summary": invitations.get("summary", {}),
     }
     return payload
-
-
-def _cleanup_console_stale_invites(directory: str | Path) -> None:
-    try:
-        cleanup_mcp_share_invites(directory, stale_active=True)
-    except Exception:
-        return
 
 
 def _send_json(handler: BaseHTTPRequestHandler, status: int, payload: Mapping[str, Any]) -> None:
@@ -5841,7 +5831,7 @@ def _console_html() -> str:
       const summary = invitationsPayload.summary || {};
       const summaryActive = numeric(summary.active);
       if (summaryActive > 0) return summaryActive;
-      return (invitationsPayload.items || []).filter((invite) => !invite.revoked_at).length;
+      return (invitationsPayload.items || []).filter((invite) => !invite.revoked_at && invite.active !== false).length;
     }
 
     function inviteTabUnlocked(readiness = activeReadinessGate(), invitationsPayload = currentInvitationsPayload()) {
@@ -7074,7 +7064,7 @@ def _console_html() -> str:
       const connectionSummary = payload.connection_summary || {};
       const activeInvites = invitations.filter((invite) => !invite.revoked_at);
       const revokedInvites = invitations.filter((invite) => invite.revoked_at);
-      const active = numeric(summary.active || activeInvites.length);
+      const active = numeric(summary.active ?? activeInvites.length);
       const revoked = numeric(summary.revoked || revokedInvites.length);
       const connected = numeric(connectionSummary.connected || 0);
       const visibleInvites = state.showRevokedInvites ? invitations : activeInvites;
@@ -7250,7 +7240,7 @@ def _console_html() -> str:
     function inviteCardHtml(invite) {
       const id = esc(invite.id);
       const revoked = Boolean(invite.revoked_at);
-      const status = revoked ? "revoked" : "active";
+      const status = revoked ? "revoked" : (invite.active === false ? "inactive" : "active");
       const connection = invite.connection_status || {};
       const connectionLabel = connection.label || connection.state || "not used";
       const tools = listText(invite.allow_tools);

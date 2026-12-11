@@ -232,7 +232,9 @@ def test_discovery_rejects_conflicting_selection_before_forwarding(tmp_path, fac
 
 @pytest.mark.parametrize("facade", [False, True], ids=["proxy", "facade"])
 def test_selected_catalog_projection_is_non_consuming_and_task_specific(tmp_path, selection, facade):
-    server, _seen = start_mcp_upstream({"read_file": "Read", "write_file": "Write"})
+    server, seen = start_mcp_upstream(
+        {"read_file": "Read", "write_file": "Write"}, schemas={"read_file": {"type": "object", "required": ["path"]}}
+    )
     path = tmp_path / "leases.json"
     tool = "files.read_file" if facade else "read_file"
     created = create_lease(path, task="Inspect", allow_tools=[tool], max_calls=1)
@@ -256,7 +258,17 @@ def test_selected_catalog_projection_is_non_consuming_and_task_specific(tmp_path
         response = run_asgi(host, headers=headers, body=b'{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}')
         assert [item["name"] for item in json.loads(response[1]["body"])["result"]["tools"]] == [tool]
         assert list_leases(path)["leases"][0]["use_count"] == 0
-        run_asgi(host, headers=headers, body=json.dumps({**CALL, "params": {"name": tool, "arguments": {}}}).encode())
+        invalid = run_asgi(
+            host, headers=headers, body=json.dumps({**CALL, "params": {"name": tool, "arguments": {}}}).encode()
+        )
+        assert json.loads(invalid[1]["body"])["error"]["code"] == -32602
+        assert list_leases(path)["leases"][0]["use_count"] == 0
+        run_asgi(
+            host,
+            headers=headers,
+            body=json.dumps({**CALL, "params": {"name": tool, "arguments": {"path": "README.md"}}}).encode(),
+        )
+        assert len(seen["calls"]) == 2
         assert list_leases(path)["leases"][0]["use_count"] == 1
     finally:
         server.shutdown()
