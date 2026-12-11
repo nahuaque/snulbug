@@ -89,6 +89,26 @@ def test_mcp_progress_request_policy_rate_limits_progress_notifications():
     assert metadata["rate_count"] == 2
 
 
+def test_steady_progress_is_not_an_ever_growing_burst(monkeypatch):
+    store = MemoryStateStore()
+    config = ProgressPolicyConfig(action="block", progress_rate_limit=2, progress_rate_window_seconds=60)
+    now = 0
+    monkeypatch.setattr("snulbug.mcp_progress.time.time", lambda: now)
+    enforce_mcp_progress_request_policy(
+        {"id": 1, "method": "tools/call", "params": {"_meta": {"progressToken": "work"}}},
+        state_store=store,
+        config=config,
+    )
+    for now in range(10, 300, 40):
+        allowed, metadata = enforce_mcp_progress_request_policy(
+            {"method": "notifications/progress", "params": {"progressToken": "work", "progress": now}},
+            state_store=store,
+            config=config,
+        )
+        assert allowed
+        assert metadata["rate_count"] <= 2
+
+
 def test_mcp_cancelled_notification_requires_tasks_cancel_for_task_augmented_requests():
     store = MemoryStateStore()
     config = ProgressPolicyConfig(action="block")

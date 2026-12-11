@@ -343,9 +343,9 @@ class McpStreamSession:
                     raise McpStreamError("Filtered MCP result exceeds the configured limit")
                 if cache_metadata:
                     self.metadata["cache"] = cache_metadata
-                await self.downstream(
-                    {"type": "http.response.body", "body": b"data: " + body + b"\n\n", "more_body": False}
-                )
+                # Each physical line of a multiline JSON result needs its own SSE data field.
+                frame = b"".join(b"data: " + line + b"\n" for line in body.splitlines()) + b"\n"
+                await self.downstream({"type": "http.response.body", "body": frame, "more_body": False})
                 self.finished = True
 
     async def run(self, app: Callable[[], Awaitable[None]], receive: Callable):

@@ -25,6 +25,27 @@ class PolicyStateStore(Protocol):
 
 
 @dataclass(frozen=True)
+class ScopedStateStore:
+    store: PolicyStateStore
+    prefix: str
+
+    def get(self, key: str) -> str | None:
+        return self.store.get(self.prefix + key)
+
+    def put(self, key: str, value: str, *, ttl: float | None = None) -> None:
+        self.store.put(self.prefix + key, value, ttl=ttl)
+
+    def delete(self, key: str) -> bool:
+        return self.store.delete(self.prefix + key)
+
+    def incr(self, key: str, amount: int = 1, *, ttl: float | None = None) -> int:
+        return self.store.incr(self.prefix + key, amount, ttl=ttl)
+
+    def cas(self, key: str, expected: str | None, value: str, *, ttl: float | None = None) -> bool:
+        return self.store.cas(self.prefix + key, expected, value, ttl=ttl)
+
+
+@dataclass(frozen=True)
 class StateLimits:
     max_operations: int = 16
     max_key_bytes: int = 256

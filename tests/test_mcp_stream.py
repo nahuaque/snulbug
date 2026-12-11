@@ -134,9 +134,13 @@ def stream_gateway(request, tmp_path):
                 }
                 if mode["value"] == "mrtr":
                     result = {"resultType": "input_required", "requestState": {"invalid": "private-state"}}
-                chunk(
-                    b"data: " + json.dumps({"jsonrpc": "2.0", "id": payload["id"], "result": result}).encode() + b"\n\n"
-                )
+                if mode["value"] == "multiline":
+                    result["content"] = [{"type": "text", "text": "line one\nline two"}]
+                terminal = json.dumps(
+                    {"jsonrpc": "2.0", "id": payload["id"], "result": result},
+                    indent=2 if mode["value"] == "multiline" else None,
+                ).encode()
+                chunk(b"data: " + terminal.replace(b"\n", b"\ndata: ") + b"\n\n")
                 sent_final.set()
                 self.wfile.write(b"0\r\n\r\n")
                 self.wfile.flush()
@@ -183,6 +187,14 @@ def stream_gateway(request, tmp_path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_stream_multiline_terminal_survives_round_trip(stream_gateway):
+    stream_gateway["mode"]["value"] = "multiline"
+    stream_gateway["release"].set()
+    with open_request(stream_gateway["url"], request_message(name=stream_gateway["name"])) as response:
+        assert next_event(response)["method"] == "notifications/progress"
+        assert next_event(response)["result"]["content"][0]["text"] == "line one\nline two"
 
 
 def test_stream_forwards_filtered_progress_before_upstream_finishes(stream_gateway):

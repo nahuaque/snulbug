@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -30,7 +32,7 @@ class ProgressPolicyConfig:
             raise ValueError("progress_policy_action must be 'allow', 'warn', or 'block'")
         if self.progress_rate_limit <= 0:
             raise ValueError("progress_rate_limit must be positive")
-        if self.progress_rate_window_seconds <= 0:
+        if not math.isfinite(self.progress_rate_window_seconds) or self.progress_rate_window_seconds <= 0:
             raise ValueError("progress_rate_window_seconds must be positive")
         if self.state_ttl_seconds <= 0:
             raise ValueError("progress_state_ttl_seconds must be positive")
@@ -408,10 +410,13 @@ def _check_progress_notification(
 
     if state_store is None:
         return metadata
+    # Expiry reclaims old buckets; it must not extend the accounting window.
+    window = config.progress_rate_window_seconds
+    bucket = math.floor(time.time() / window)
     rate_count = state_store.incr(
-        _progress_rate_key(token),
+        f"{_progress_rate_key(token)}:{bucket}",
         1,
-        ttl=config.progress_rate_window_seconds,
+        ttl=math.ceil(window * 2),
     )
     metadata["rate_count"] = rate_count
     metadata["rate_limit"] = config.progress_rate_limit

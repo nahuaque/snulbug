@@ -117,7 +117,7 @@ from .schema_policy import (
     mcp_schema_error_response,
     observe_mcp_tool_schemas,
 )
-from .state import MemoryStateStore, PolicyStateStore, RedisStateStore, SQLiteStateStore, StateLimits
+from .state import MemoryStateStore, PolicyStateStore, RedisStateStore, ScopedStateStore, SQLiteStateStore, StateLimits
 from .tool_catalog import CatalogProjectionConfig, project_mcp_tool_catalog_response
 from .tool_risk import classify_mcp_tool
 from .tunnel import TunnelAuditConfig, build_tunnel_audit_metadata
@@ -252,6 +252,18 @@ class FacadeUpstreamHealth:
         )
 
 
+def _session_store(scope: Scope, store: PolicyStateStore | None) -> PolicyStateStore | None:
+    if store is None:
+        return None
+    session = _single_header(_headers_to_mapping(scope.get("headers", [])).get("mcp-session-id"))
+    auth = _mapping(_mapping(scope.get("lua")).get("auth"))
+    identity = [session, auth.get("issuer"), auth.get("subject"), auth.get("client_id")]
+    if not any(identity):
+        return store
+    digest = hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
+    return ScopedStateStore(store, f"snulbug:session:{digest}:")
+
+
 class ReverseProxyApp:
     """Minimal ASGI reverse proxy app for local-dev policy gateways."""
 
@@ -371,10 +383,11 @@ class ReverseProxyApp:
                 body=response["body"],
             )
             return
+        protocol_store = _session_store(scope, self.protocol_state_store)
         progress_allowed, progress_request_metadata = enforce_mcp_progress_request_policy(
             request,
             config=self.progress_policy,
-            state_store=self.protocol_state_store,
+            state_store=protocol_store,
         )
         if not progress_allowed and isinstance(request, Mapping):
             response = mcp_progress_error_response(request, progress_request_metadata)
@@ -399,7 +412,7 @@ class ReverseProxyApp:
         resource_allowed, resource_request_metadata = enforce_mcp_resource_request_policy(
             request,
             config=self.resource_policy,
-            state_store=self.protocol_state_store,
+            state_store=protocol_store,
         )
         if not resource_allowed and isinstance(request, Mapping):
             response = mcp_resource_error_response(request, resource_request_metadata)
@@ -468,13 +481,13 @@ class ReverseProxyApp:
             response,
             request=request,
             config=self.progress_policy,
-            state_store=self.protocol_state_store,
+            state_store=protocol_store,
         )
         response, resource_response_metadata = enforce_mcp_resource_response_policy(
             response,
             request=request,
             config=self.resource_policy,
-            state_store=self.protocol_state_store,
+            state_store=protocol_store,
         )
         lease_catalog_metadata = preview_mcp_lease_catalog(scope, config=self.lease_policy)
         response, catalog_metadata = project_mcp_tool_catalog_response(
@@ -1073,10 +1086,11 @@ class McpFacadeProxyApp:
                     await _send_response(send, **mcp_lease_error_response(request, lease_metadata))
                     return
 
+            protocol_store = _session_store(scope, self.protocol_state_store)
             progress_allowed, progress_request_metadata = enforce_mcp_progress_request_policy(
                 request,
                 config=self.progress_policy,
-                state_store=self.protocol_state_store,
+                state_store=protocol_store,
             )
             if not progress_allowed:
                 response = mcp_progress_error_response(request, progress_request_metadata)
@@ -1102,7 +1116,7 @@ class McpFacadeProxyApp:
             resource_allowed, resource_request_metadata = enforce_mcp_resource_request_policy(
                 request,
                 config=self.resource_policy,
-                state_store=self.protocol_state_store,
+                state_store=protocol_store,
             )
             if not resource_allowed:
                 response = mcp_resource_error_response(request, resource_request_metadata)
@@ -1135,6 +1149,7 @@ class McpFacadeProxyApp:
                     body,
                     send,
                     controls=controls,
+                    protocol_store=protocol_store,
                     progress_request_metadata=progress_request_metadata,
                     resource_request_metadata=resource_request_metadata,
                 )
@@ -1146,6 +1161,7 @@ class McpFacadeProxyApp:
                     request,
                     send,
                     controls=controls,
+                    protocol_store=protocol_store,
                     progress_request_metadata=progress_request_metadata,
                     resource_request_metadata=resource_request_metadata,
                 )
@@ -1156,11 +1172,46 @@ class McpFacadeProxyApp:
                 scope,
                 body,
                 send,
+                protocol_store=protocol_store,
                 progress_request_metadata=progress_request_metadata,
                 resource_request_metadata=resource_request_metadata,
             )
         finally:
             await self._release_routes(routes)
+
+    async def _upstream_tool_pages(
+        self, routes: FacadeRouteTable, upstream: FacadeUpstream, scope: Scope, body: bytes, request: Mapping[str, Any]
+    ) -> tuple[int, list[Any] | None]:
+        # Cursors belong to a single upstream. Only publish a complete catalog
+        # so a failed continuation can't replace the pinned tool set with a prefix.
+        tools: list[Any] = []
+        seen: set[str] = set()
+        remaining = self.response_policy.max_body_bytes or 2 * 1024 * 1024
+        for _ in range(32):
+            response = await self._forward(routes, upstream, scope, body, request)
+            status = response["status"]
+            if not 200 <= status < 300:
+                return status, None
+            remaining -= len(response["body"])
+            if remaining < 0:
+                raise McpStreamError("Upstream tool catalog exceeds the response limit")
+            try:
+                payload = json.loads(response["body"].decode("utf-8"))
+            except (ValueError, RecursionError):
+                return status, None
+            result = _mapping(_mapping(payload).get("result"))
+            if not isinstance(result.get("tools"), list):
+                return status, None
+            tools.extend(result["tools"])
+            cursor = result.get("nextCursor")
+            if cursor is None:
+                return status, tools
+            if not isinstance(cursor, str) or not cursor or cursor in seen:
+                raise McpStreamError("Invalid or repeated tools/list cursor")
+            seen.add(cursor)
+            request = {**request, "params": {**_mapping(request.get("params")), "cursor": cursor}}
+            body = json.dumps(request, separators=(",", ":")).encode()
+        raise McpStreamError("Upstream tool catalog exceeds 32 pages")
 
     async def _list_tools(
         self,
@@ -1170,9 +1221,15 @@ class McpFacadeProxyApp:
         body: bytes,
         send: Send,
         controls: Mapping[str, Any],
+        protocol_store: PolicyStateStore | None,
         progress_request_metadata: Mapping[str, Any],
         resource_request_metadata: Mapping[str, Any],
     ) -> None:
+        if _mapping(request.get("params")).get("cursor") is not None:
+            await self._send_jsonrpc_error(
+                send, request_id=request.get("id"), code=-32602, message="Facade tools/list returns a single catalog"
+            )
+            return
         responses = []
         skipped: list[str] = []
         failures: list[dict[str, Any]] = []
@@ -1182,7 +1239,7 @@ class McpFacadeProxyApp:
                 skipped.append(upstream.name)
                 continue
             try:
-                response = await self._forward(routes, upstream, scope, body, request)
+                status, page_tools = await self._upstream_tool_pages(routes, upstream, scope, body, request)
             except Exception as exc:
                 if scope.get(STREAM_SCOPE_KEY) is not None:
                     exc = exc if isinstance(exc, McpStreamError) else McpStreamError("MCP upstream stream failed")
@@ -1208,13 +1265,13 @@ class McpFacadeProxyApp:
                     )
                     raise exc
                 continue
-            if response["status"] < 200 or response["status"] >= 300:
+            if not 200 <= status < 300:
                 if self.health_policy.enabled:
                     failures.append(
                         {
                             "upstream": upstream.name,
                             "reason": "http_status",
-                            "status": response["status"],
+                            "status": status,
                         }
                     )
                     health_events.extend(
@@ -1222,7 +1279,7 @@ class McpFacadeProxyApp:
                             upstream,
                             operation="tools/list",
                             reason="http_status",
-                            error=f"HTTP {response['status']}",
+                            error=f"HTTP {status}",
                         )
                     )
                     continue
@@ -1230,11 +1287,11 @@ class McpFacadeProxyApp:
                     send,
                     request_id=request.get("id"),
                     code=-32000,
-                    message=f"upstream {upstream.name!r} returned HTTP {response['status']}",
+                    message=f"upstream {upstream.name!r} returned HTTP {status}",
                     status=502,
                 )
                 return
-            responses.append((upstream, response))
+            responses.append((upstream, page_tools))
 
         if not responses and (skipped or failures):
             _set_proxy_metadata(
@@ -1265,31 +1322,7 @@ class McpFacadeProxyApp:
 
         tools = []
         successful_upstreams = []
-        for upstream, response in responses:
-            try:
-                payload = json.loads(response["body"].decode("utf-8"))
-                result = payload.get("result") if isinstance(payload, Mapping) else None
-                upstream_tools = result.get("tools") if isinstance(result, Mapping) else None
-            except Exception as exc:
-                _record_upstream_exchange(
-                    scope,
-                    upstream=upstream.name,
-                    transport=upstream.transport,
-                    failure={"failure_code": "upstream.invalid_response", "execution": "response_received"},
-                )
-                if not self.health_policy.enabled:
-                    await self._send_upstream_failure(send, upstream, exc, request_id=request.get("id"))
-                    return
-                failures.append({"upstream": upstream.name, "reason": "invalid_tools_list"})
-                health_events.extend(
-                    self._record_upstream_failure(
-                        upstream,
-                        operation="tools/list",
-                        reason="invalid_tools_list",
-                        error="Upstream did not return a valid tools/list result",
-                    )
-                )
-                continue
+        for upstream, upstream_tools in responses:
             if not isinstance(upstream_tools, list):
                 _record_upstream_exchange(
                     scope,
@@ -1358,7 +1391,7 @@ class McpFacadeProxyApp:
                 "facade": True,
                 "operation": "tools/list",
                 "upstreams": [upstream.name for upstream in routes.upstreams],
-                "fanout_upstreams": [upstream.name for upstream, _response in responses],
+                "fanout_upstreams": [upstream.name for upstream, _tools in responses],
                 "available_upstreams": successful_upstreams,
                 "upstream_transports": [_upstream_metadata(upstream) for upstream in routes.upstreams],
                 "tool_count": len(tools),
@@ -1397,13 +1430,13 @@ class McpFacadeProxyApp:
             response,
             request=request,
             config=self.progress_policy,
-            state_store=self.protocol_state_store,
+            state_store=protocol_store,
         )
         response, resource_response_metadata = enforce_mcp_resource_response_policy(
             response,
             request=request,
             config=self.resource_policy,
-            state_store=self.protocol_state_store,
+            state_store=protocol_store,
         )
         lease_catalog_metadata = preview_mcp_lease_catalog(scope, config=self.lease_policy)
         response, catalog_metadata = project_mcp_tool_catalog_response(
@@ -1445,6 +1478,7 @@ class McpFacadeProxyApp:
         request: Mapping[str, Any],
         send: Send,
         controls: Mapping[str, Any],
+        protocol_store: PolicyStateStore | None,
         progress_request_metadata: Mapping[str, Any],
         resource_request_metadata: Mapping[str, Any],
     ) -> None:
@@ -1636,13 +1670,13 @@ class McpFacadeProxyApp:
             response,
             request=request,
             config=self.progress_policy,
-            state_store=self.protocol_state_store,
+            state_store=protocol_store,
         )
         response, resource_response_metadata = enforce_mcp_resource_response_policy(
             response,
             request=request,
             config=self.resource_policy,
-            state_store=self.protocol_state_store,
+            state_store=protocol_store,
         )
         _set_proxy_metadata(
             scope,
@@ -1687,6 +1721,7 @@ class McpFacadeProxyApp:
         body: bytes,
         send: Send,
         *,
+        protocol_store: PolicyStateStore | None,
         progress_request_metadata: Mapping[str, Any],
         resource_request_metadata: Mapping[str, Any],
     ) -> None:
@@ -1821,13 +1856,13 @@ class McpFacadeProxyApp:
             response,
             request=request if isinstance(request, Mapping) else None,
             config=self.progress_policy,
-            state_store=self.protocol_state_store,
+            state_store=protocol_store,
         )
         response, resource_response_metadata = enforce_mcp_resource_response_policy(
             response,
             request=request if isinstance(request, Mapping) else None,
             config=self.resource_policy,
-            state_store=self.protocol_state_store,
+            state_store=protocol_store,
         )
         _set_proxy_metadata(
             scope,

@@ -1193,6 +1193,10 @@ the peer.
 Progress state uses the same configured state adapter as policy state. In-memory
 state is process-local, SQLite keeps local progress state across restarts, and
 Redis shares progress/cancellation mediation across workers.
+Progress, cancellation, and resource state are scoped by the MCP session ID and
+authenticated identity when available. Anonymous, sessionless clients still
+need distinct request IDs and progress tokens. Rate limits use fixed time
+windows; continued notifications do not extend a window.
 
 ## Resource Subscription And Change Controls
 
@@ -1352,6 +1356,11 @@ intentionally small:
 names prefixed by upstream name; `tools/call` is routed by that prefix and the
 prefix is stripped before the call reaches the upstream server. Other JSON-RPC
 methods are sent to the default upstream.
+
+The facade follows each server's `nextCursor` independently before pinning and
+filtering the catalog. Clients request the combined list without a cursor.
+Repeated or invalid cursors, more than 32 pages, or exceeding the response byte
+budget fail that upstream's listing instead of returning partial pages.
 
 Example config:
 

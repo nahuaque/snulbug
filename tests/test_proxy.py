@@ -4121,6 +4121,87 @@ def test_mcp_completion_policy_warns_and_audits_completion_response(tmp_path):
     }
 
 
+@pytest.mark.parametrize("facade", [False, True])
+def test_cancellation_tracks_same_request_id_in_distinct_sessions(tmp_path, monkeypatch, facade):
+    from snulbug.proxy import ReverseProxyApp, _json_response
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def forward(scope, body):
+        if json.loads(body)["method"] == "tools/call":
+            started.set()
+            assert release.wait(5)
+        return _json_response({"jsonrpc": "2.0", "id": 1, "result": {}})
+
+    if facade:
+        monkeypatch.setattr(
+            McpFacadeProxyApp, "_forward_http", lambda self, routes, upstream, scope, body: forward(scope, body)
+        )
+    else:
+        monkeypatch.setattr(ReverseProxyApp, "_forward", lambda self, scope, body: forward(scope, body))
+    origin = "http://127.0.0.1:9000"
+    app = create_proxy_application(
+        None if facade else origin,
+        write_policy(tmp_path, "continue"),
+        upstreams=[{"name": "fs", "url": origin + "/mcp"}] if facade else None,
+        progress_policy_action="block",
+    )
+
+    async def request(session, **message):
+        data = json.dumps({"jsonrpc": "2.0", **message}).encode()
+        sent = await run_asgi_once(app, body=data, headers=[(b"mcp-session-id", session)])
+        return json.loads(sent[1]["body"])
+
+    async def run():
+        call = asyncio.create_task(
+            request(b"A", id=1, method="tools/call", params={"name": "fs.read" if facade else "read"})
+        )
+        try:
+            assert await asyncio.to_thread(started.wait, 3)
+            assert "result" in await request(b"B", id=1, method="ping")
+            cancel = {"method": "notifications/cancelled", "params": {"requestId": 1}}
+            assert "error" in await request(b"B", **cancel)
+            assert "result" in await request(b"A", **cancel)
+        finally:
+            release.set()
+            await call
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("repeat_cursor", [True, False])
+def test_facade_collects_pages_per_upstream_before_projection(tmp_path, monkeypatch, repeat_cursor):
+    from snulbug.proxy import _json_response
+
+    seen = []
+
+    async def forward(self, routes, upstream, scope, body, request):
+        assert json.loads(body) == request
+        cursor = request["params"].get("cursor")
+        seen.append((upstream.name, cursor))
+        result = {"tools": [{"name": "first" if not cursor else "second", "inputSchema": {"type": "object"}}]}
+        if not cursor or repeat_cursor:
+            result["nextCursor"] = upstream.name + "-more"
+        return _json_response({"jsonrpc": "2.0", "id": request["id"], "result": result})
+
+    monkeypatch.setattr(McpFacadeProxyApp, "_forward", forward)
+    app = create_proxy_application(
+        None,
+        write_policy(tmp_path, "continue"),
+        upstreams=[{"name": name, "url": "http://127.0.0.1:9000/mcp"} for name in ("a", "b")],
+    )
+    sent = run_asgi(app, body=b'{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}')
+    payload = json.loads(sent[1]["body"])
+    if repeat_cursor:
+        assert len(seen) == 2
+        assert "error" in payload and "result" not in payload
+    else:
+        assert seen == [("a", None), ("a", "a-more"), ("b", None), ("b", "b-more")]
+        assert [x["name"] for x in payload["result"]["tools"]] == ["a.first", "a.second", "b.first", "b.second"]
+        assert "nextCursor" not in payload["result"]
+
+
 def test_mcp_progress_policy_blocks_non_monotonic_progress_before_upstream(tmp_path):
     server, seen = start_mcp_upstream({"slow_tool": "Slow tool"})
     policy = write_policy(tmp_path, "continue")
