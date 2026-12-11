@@ -558,6 +558,12 @@ def handle_mcp_share_command(args: argparse.Namespace, parser: argparse.Argument
             if directory is None and share_session_model_path(Path.cwd()).is_file():
                 directory = Path.cwd()
             if directory is None:
+                if args.dry_run:
+                    sys.stderr.write(
+                        "snulbug share run failed: --dry-run requires a share directory "
+                        "or a session in the current directory\n"
+                    )
+                    return 1
                 return _run_share_setup_console(args)
             from ..share_runtime import ShareRuntime
 
@@ -2076,13 +2082,14 @@ def _run_share_setup_console(args: argparse.Namespace) -> int:
 
     host = str(getattr(args, "console_host", "127.0.0.1"))
     port = int(getattr(args, "console_port", DEFAULT_SHARE_CONSOLE_PORT))
+    live_checks = bool(getattr(args, "console_live_checks", False))
     console_secret_file = getattr(args, "console_secret_file", None)
     server = ShareConsoleServer(
         directory=Path.cwd(),
         host=host,
         port=port,
         timeout=float(getattr(args, "console_timeout", 1.0)),
-        live_checks=False,
+        live_checks=live_checks,
         setup_only=True,
         console_secret_file=console_secret_file,
     )
@@ -2098,7 +2105,7 @@ def _run_share_setup_console(args: argparse.Namespace) -> int:
             host=host,
             port=0,
             timeout=float(getattr(args, "console_timeout", 1.0)),
-            live_checks=False,
+            live_checks=live_checks,
             setup_only=True,
             console_secret_file=console_secret_file,
         )
@@ -2124,7 +2131,7 @@ def _run_share_setup_console(args: argparse.Namespace) -> int:
         else:
             runtime.tunnel_autostart = getattr(args, "tunnel", None)
         server.attach_runtime(runtime)
-        run_mcp_share(server.directory, runtime=runtime)
+        run_mcp_share(server.directory, require_contract=args.require_contract, runtime=runtime)
         return 0
     except KeyboardInterrupt:
         return 0

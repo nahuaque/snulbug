@@ -2095,7 +2095,16 @@ class ProxyRecorderMiddleware:
                 response["body_bytes"] = int(response.get("body_bytes", 0)) + len(message.get("body", b""))
             await send(message)
 
-        await self.app(scope, replay_receive, recording_send)
+        replay_context: dict[str, Any] = {}
+        if self.record_out is not None:
+            state = _ensure_scope_state(scope)
+            state["snulbug_replay_context"] = replay_context
+            try:
+                await self.app(scope, replay_receive, recording_send)
+            finally:
+                state.pop("snulbug_replay_context", None)
+        else:
+            await self.app(scope, replay_receive, recording_send)
         if _internal_probe_metadata(scope, body):
             return
         metadata = _record_metadata(scope, tunnel_audit=self.tunnel_audit, topology_audit=self.topology_audit)
@@ -2103,6 +2112,7 @@ class ProxyRecorderMiddleware:
             self.policy,
             _scope_to_record_request(scope, body),
             _trace_result(scope),
+            context=replay_context or None,
             response=response,
             metadata=metadata,
             redact=self.redact_records
@@ -2697,14 +2707,9 @@ class CloudflareAccessMiddleware:
             decision = evaluate_cloudflare_access(scope, config=self.config)
         _set_proxy_metadata(scope, {"cloudflare_access": decision.metadata})
         if decision.allowed:
-            child_scope = dict(scope)
-            context = child_scope.get(self.context_scope_key)
-            lua_context = dict(context) if isinstance(context, Mapping) else {}
-            lua_context["auth"] = _merge_lua_auth_context(
-                _mapping(lua_context.get("auth")),
-                _cloudflare_access_auth_context(decision.metadata),
+            child_scope = _with_policy_context(
+                scope, self.context_scope_key, "auth", _cloudflare_access_auth_context(decision.metadata)
             )
-            child_scope[self.context_scope_key] = lua_context
             child_scope["headers"] = _strip_cloudflare_access_credentials(scope.get("headers", []))
             validation = decision.metadata.get("jwt_validation", {})
             if validation.get("valid") is True:
@@ -2876,11 +2881,7 @@ class LeaseContextMiddleware:
         lease_context = _lease_context_metadata(lease_metadata)
         _set_proxy_metadata(scope, {"lease_preview": lease_context})
 
-        child_scope = dict(scope)
-        context = child_scope.get(self.context_scope_key)
-        lua_context = dict(context) if isinstance(context, Mapping) else {}
-        lua_context["lease"] = lease_context
-        child_scope[self.context_scope_key] = lua_context
+        child_scope = _with_policy_context(scope, self.context_scope_key, "lease", lease_context)
         await self.app(child_scope, replay_receive, send)
 
 
@@ -2908,11 +2909,7 @@ class FacadeRouteContextMiddleware:
         upstream_context = self.facade.route_context_for_request(request)
         _set_proxy_metadata(scope, {"upstream_preview": upstream_context})
 
-        child_scope = dict(scope)
-        context = child_scope.get(self.context_scope_key)
-        lua_context = dict(context) if isinstance(context, Mapping) else {}
-        lua_context["upstream"] = upstream_context
-        child_scope[self.context_scope_key] = lua_context
+        child_scope = _with_policy_context(scope, self.context_scope_key, "upstream", upstream_context)
         await self.app(child_scope, replay_receive, send)
 
 
@@ -2940,11 +2937,7 @@ class McpIntentContextMiddleware:
         intent_context = _mcp_intent_context(request, self.tool_schema_store)
         if intent_context:
             _set_proxy_metadata(scope, {"intent": intent_context})
-            child_scope = dict(scope)
-            context = child_scope.get(self.context_scope_key)
-            lua_context = dict(context) if isinstance(context, Mapping) else {}
-            lua_context["intent"] = intent_context
-            child_scope[self.context_scope_key] = lua_context
+            child_scope = _with_policy_context(scope, self.context_scope_key, "intent", intent_context)
             await self.app(child_scope, replay_receive, send)
             return
 
@@ -2986,17 +2979,9 @@ class OAuthResourceMiddleware:
             auth_metadata["anti_passthrough"] = _anti_passthrough_metadata(scope, self.config)
         _set_proxy_metadata(scope, {"auth": auth_metadata})
         if decision.allowed:
-            child_scope = dict(scope)
-            context = child_scope.get("lua")
-            lua_context = dict(context) if isinstance(context, Mapping) else {}
-            lua_context["auth"] = _merge_lua_auth_context(
-                _mapping(lua_context.get("auth")),
-                {
-                    **decision.context,
-                    "anti_passthrough": auth_metadata["anti_passthrough"],
-                },
+            child_scope = _with_policy_context(
+                scope, "lua", "auth", {**decision.context, "anti_passthrough": auth_metadata["anti_passthrough"]}
             )
-            child_scope["lua"] = lua_context
             bound_auth_expiry(child_scope, decision.context.get("expires_at"))
             if self.config.strip_authorization_upstream:
                 child_scope["headers"] = _strip_authorization_header(scope.get("headers", []))
@@ -3061,6 +3046,7 @@ class FabricConfigReloadMiddleware:
         self.topology_audit = dict(topology_audit or {})
         self.control_state_provider = control_state_provider
         self._next_check = 0.0
+        self._handled_reload_ids: set[str] = set()
         self._lock: asyncio.Lock | None = None
         self._lock_loop: asyncio.AbstractEventLoop | None = None
         self._last_reload: dict[str, Any] = {
@@ -3099,13 +3085,18 @@ class FabricConfigReloadMiddleware:
                     self.proxy_overrides,
                     self._load_control_state(),
                 )
+                # Actions stay active until expiry. Only acknowledge them after a successful reload.
+                controls = loaded["operational_controls"]
+                active_ids = (
+                    set(controls.get("force_reload_ids") or ["anonymous"]) if controls.get("force_reload") else set()
+                )
+                force = bool(active_ids - self._handled_reload_ids)
                 result = await self.facade.reload_upstreams(
                     loaded["upstreams"],
-                    reason="control:force_reload"
-                    if loaded["operational_controls"].get("force_reload")
-                    else f"config:{self.config}",
-                    force=bool(loaded["operational_controls"].get("force_reload")),
+                    reason="control:force_reload" if force else f"config:{self.config}",
+                    force=force,
                 )
+                self._handled_reload_ids = active_ids
                 self.topology_audit = loaded["topology_audit"]
                 control_events = list(result.get("control_events", []))
                 if not previous_reload_ok:
@@ -4030,6 +4021,16 @@ def _catalog_auth_config(value: Mapping[str, Any] | OAuthResourceConfig | None) 
             if profile.profile_id
         },
     }
+
+
+def _with_policy_context(scope: Scope, scope_key: str, key: str, value: Mapping[str, Any]) -> Scope:
+    # Replay only proxy-generated inputs, never host ASGI context or the policy's output.
+    context = dict(_mapping(scope.get(scope_key)))
+    replay = _mapping(scope.get("state")).get("snulbug_replay_context")
+    for target in (context, replay):
+        if isinstance(target, dict):
+            target[key] = _merge_lua_auth_context(_mapping(target.get(key)), value) if key == "auth" else value
+    return {**scope, scope_key: context}
 
 
 def _merge_lua_auth_context(existing: Mapping[str, Any], incoming: Mapping[str, Any]) -> dict[str, Any]:

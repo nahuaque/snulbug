@@ -554,7 +554,9 @@ snulbug mcp fabric control clear --action quarantine_upstream --target files
 quarantined upstreams stay in the route table for observability, but facade
 routing skips them for `tools/list` fanout and `tools/call`. `force-reload`
 defaults to a short TTL and forces the next reload tick to rebuild the facade
-routes even if the config fingerprint is unchanged.
+routes even if the config fingerprint is unchanged. Each running facade processes
+an active action ID once. A failed reload can retry while the action is active;
+issue another action to force a second successful reload.
 
 To gate public sharing on a generated conformance pack:
 

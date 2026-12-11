@@ -43,6 +43,7 @@ from snulbug import (
     create_proxy_application,
     list_leases,
     load_record_log,
+    replay_record_log,
     revoke_lease,
     revoke_mcp_share_invite,
     sign_upstream_manifest,
@@ -1389,10 +1390,14 @@ def test_reverse_proxy_oauth_introspects_and_caches_opaque_tokens(tmp_path):
         auth_config=auth_config,
     )
 
+    async def with_host_context(scope, receive, send):
+        scope["lua"] = {"host": "private-host-data", "auth": {"internal": "private-host-data"}}
+        await app(scope, receive, send)
+
     try:
         for request_id in (1, 2):
             sent = run_asgi(
-                app,
+                with_host_context,
                 path="/mcp",
                 headers=[
                     (b"content-type", b"application/json"),
@@ -1413,6 +1418,9 @@ def test_reverse_proxy_oauth_introspects_and_caches_opaque_tokens(tmp_path):
     assert introspection_server.request_count == 1  # type: ignore[attr-defined]
     assert records[0]["metadata"]["auth"]["subject"] == "user-1"
     assert records[0]["metadata"]["auth"]["validation_method"] == "introspection"
+    assert records[0]["context"]["auth"]["subject"] == "user-1"
+    assert "private-host-data" not in json.dumps(records)
+    assert replay_record_log(record_log)["ok"]
     assert records[0]["metadata"]["auth"]["scopes"] == ["mcp:connect", "mcp:tools"]
     introspection_snapshot = auth_config.introspection_cache.snapshot()
     assert introspection_snapshot["entries"] == 1
@@ -2096,6 +2104,10 @@ def test_reverse_proxy_oauth_scope_and_task_lease_compose_for_tool_call(tmp_path
     assert record["metadata"]["access"]["scope"]["matched_selector"] == "tools/call:git.status"
     assert record["metadata"]["access"]["lease"]["id"] == lease["lease"]["id"]
     assert record["metadata"]["access"]["lua"]["reason_code"] == "test.oauth_lease_context"
+    assert record["context"]["lease"] == record["metadata"]["lease_preview"]
+    assert record["context"]["intent"] == record["metadata"]["intent"]
+    assert "auth_subject" not in record["context"]
+    assert replay_record_log(record_log)["ok"]
     assert audit["access"]["reason_code"] == "access.oauth_scope_lease_lua_allowed"
     assert audit["metadata"]["lease"]["allowed"] is True
     assert leases["leases"][0]["use_count"] == 1
@@ -3019,6 +3031,8 @@ def test_mcp_facade_lua_can_bind_oauth_tenant_to_upstream_route(tmp_path):
     assert records[0]["metadata"]["access"]["reason_code"] == "access.route_mismatch"
     assert records[1]["metadata"]["upstream_preview"]["name"] == "git"
     assert records[1]["metadata"]["upstream"] == "git"
+    assert records[1]["context"]["upstream"] == records[1]["metadata"]["upstream_preview"]
+    assert replay_record_log(record_log)["ok"]
 
 
 def test_mcp_facade_can_reload_upstream_route_table(tmp_path):
@@ -3228,10 +3242,13 @@ def test_proxy_force_reload_control_rebuilds_same_route_table(tmp_path):
     )
 
     async def run_all():
-        response = await run_asgi_once(
-            app,
-            body=b'{"jsonrpc":"2.0","id":"list-1","method":"tools/list"}',
-        )
+        body = b'{"jsonrpc":"2.0","id":"list-1","method":"tools/list"}'
+        response = await run_asgi_once(app, body=body)
+        await asyncio.sleep(0.005)
+        await run_asgi_once(app, body=body)
+        control_state["actions"].append({**control_state["actions"][0], "id": "ctrl_reload_again"})
+        await asyncio.sleep(0.005)
+        await run_asgi_once(app, body=body)
         await close_app(app)
         return response
 
@@ -3239,7 +3256,6 @@ def test_proxy_force_reload_control_rebuilds_same_route_table(tmp_path):
         response = asyncio.run(run_all())
     finally:
         files_server.shutdown()
-        files_server.server_close()
         files_server.server_close()
 
     payload = json.loads(response[1]["body"])
@@ -3249,7 +3265,10 @@ def test_proxy_force_reload_control_rebuilds_same_route_table(tmp_path):
     assert records[0]["metadata"]["fabric_reload"]["force"] is True
     assert records[0]["metadata"]["fabric_reload"]["reason"] == "control:force_reload"
     assert records[0]["metadata"]["fabric_reload"]["operational_controls"]["force_reload"] is True
-    assert files_seen["calls"] == [{"method": "tools/list", "tool": None}]
+    reloads = [record["metadata"]["fabric_reload"] for record in records]
+    assert [item["reloaded"] for item in reloads] == [True, False, True]
+    assert [item["route_revision"] for item in reloads] == [2, 2, 3]
+    assert files_seen["calls"] == [{"method": "tools/list", "tool": None}] * 3
 
 
 def test_mcp_facade_health_routing_degrades_unhealthy_and_skips_fanout(tmp_path):

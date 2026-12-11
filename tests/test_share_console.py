@@ -2043,6 +2043,13 @@ def test_share_run_without_session_starts_setup_wizard(tmp_path, monkeypatch):
     assert len(calls) == 1
 
 
+def test_share_run_dry_run_without_session_does_not_open_wizard(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("snulbug.cli.share._run_share_setup_console", lambda args: pytest.fail("opened wizard"))
+    assert simulator_main(["mcp", "share", "run", "--dry-run"]) == 1
+    assert "--dry-run requires a share directory" in capsys.readouterr().err
+
+
 def test_share_run_setup_console_runs_selected_share(tmp_path, monkeypatch, capsys):
     calls = []
 
@@ -2067,19 +2074,19 @@ def test_share_run_setup_console_runs_selected_share(tmp_path, monkeypatch, caps
             calls.append(("stop", self.directory))
 
     def fake_run_mcp_share(directory, **kwargs):
-        calls.append(("run", Path(directory)))
+        calls.append(("run", Path(directory), kwargs["require_contract"]))
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(share_console.sys.stderr, "isatty", lambda: False)
     monkeypatch.setattr("snulbug.share_console.ShareConsoleServer", FakeSetupServer)
     monkeypatch.setattr("snulbug.share.run_mcp_share", fake_run_mcp_share)
 
-    status = _run_share_setup_console(share_run_args(console_port=0))
+    status = simulator_main(["mcp", "share", "run", "--console-port", "0", "--require-contract", "approved.json"])
 
     share_dir = tmp_path / ".snulbug" / "share"
     assert status == 0
     assert ("start", share_dir) in calls
-    assert ("run", share_dir) in calls
+    assert ("run", share_dir, Path("approved.json")) in calls
     assert ("stop", share_dir) in calls
     output = capsys.readouterr()
     assert "snulbug share setup wizard:" in output.out
@@ -2192,6 +2199,7 @@ def share_run_args(
             "console_port": console_port,
             "console_timeout": 1.0,
             "console_live_checks": False,
+            "require_contract": None,
         },
     )()
 

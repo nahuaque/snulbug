@@ -400,6 +400,12 @@ snulbug mcp evidence inspect traces/audit.jsonl --kind audit
 snulbug mcp evidence inspect traces/audit.jsonl --kind audit --report-out traces/session-report.md
 ```
 
+Live replay records include the proxy's Lua inputs under `context`: auth,
+non-consuming lease preview, facade route, and tool intent when available.
+Replay uses those recorded inputs without contacting an issuer or charging a
+lease. It does not reconstruct host-supplied ASGI context or missing inputs
+from older logs.
+
 Live replay records are redacted by default. Set `redact_records = false` in
 `snulbug.toml` only when you need exact auth-sensitive replay artifacts.
 
