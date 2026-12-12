@@ -6,10 +6,27 @@ The format is based on Keep a Changelog, and this project follows semantic versi
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-12
+
+More reliable lease accounting, MCP sessions, and Lua policy replay.
+
+- Serialize concurrent invite updates, mark exhausted invites and leases inactive together, and preserve call budgets when local validation rejects a request.
+- Scope OAuth introspection caches by issuer, bound cache growth, and move validation off the event loop.
+- Separate progress, cancellation, and resource tracking by session and identity when available. Preserve multiline stream results and collect each upstream's paginated tool catalog before filtering.
+- Preserve Unicode, JSON types, and task metadata in Lua. Validate decisions consistently across live, simulated, shadow, and promotion checks.
+- Honor verified OAuth identity and share contracts in Lua. Give new tunnel-safe shares an initial read-only grant and combine invite capabilities without dropping workspace safeguards.
+- Count rate-limit denials as blocked in audit and learning. Replay the original Lua prompt rather than a human answer, capture initial policy state for touched keys, and isolate shadow writes.
+- Honor share setup options, apply each successful force-reload action once per facade, and check Tailscale readiness against the actual `.ts.net` domain.
+- Keep console secrets off redirected output and support `--console-secret-file` for unattended access.
 - Add Python 3.14 and 3.15 support and run release QA on both in CI.
-- Keep console secrets off redirected output and support a private secret file for unattended console access.
-- Match Tailscale provider hints and share readiness against the actual `.ts.net` domain.
 - Declare read-only CI permissions and group routine minor and patch dependency updates through Dependabot's uv support.
+
+Upgrade notes: review existing generated Lua policies and leases before adopting
+the new preset behavior. Upgrading does not rewrite those files. Rate-limit
+keys now use SHA-256 digests, so existing counters start fresh. Older logs and
+state may contain raw keys. Protect [replay logs](docs/mcp-recorder.md#jsonl-record-shape)
+as sensitive data because they can now include policy inputs and state values.
+The default MCP protocol remains `2025-11-25`; `2026-07-28` is still opt-in.
 
 ## [0.2.6] - 2026-10-24
 
