@@ -44,6 +44,7 @@ DEFAULT_SECRET_KEYS = {
 }
 
 DEFAULT_SECRET_PATTERNS = [
+    re.compile(r"\bsb[tl]_[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])"),
     re.compile(r"\bsbr_[A-Za-z0-9_-]{16,}\b"),
     re.compile(r"Bearer\s+[A-Za-z0-9._~+/=-]+", re.IGNORECASE),
     re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"),

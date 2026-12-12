@@ -188,7 +188,7 @@ def _auth_required_policy(options: McpPolicyOptions) -> str:
   end
 
 {_token_assignment(options)}
-  if request.headers.authorization ~= "Bearer " .. token then
+  if not auth.oauth_authenticated() and request.headers.authorization ~= "Bearer " .. token then
     return {{
       action = "challenge",
       scheme = "Bearer",
@@ -254,7 +254,7 @@ return function(request, context, state)
   end
 
 {_token_assignment(options)}
-  if request.headers.authorization ~= "Bearer " .. token then
+  if not auth.oauth_authenticated() and request.headers.authorization ~= "Bearer " .. token then
     return {{
       action = "challenge",
       scheme = "Bearer",
@@ -319,7 +319,7 @@ return function(request, context, state)
   end
 
 {_token_assignment(options)}
-  if request.headers.authorization ~= "Bearer " .. token then
+  if not auth.oauth_authenticated() and request.headers.authorization ~= "Bearer " .. token then
     return {{
       action = "challenge",
       scheme = "Bearer",
@@ -402,7 +402,7 @@ return function(request, context, state)
   end
 
 {_token_assignment(options)}
-  if request.headers.authorization ~= "Bearer " .. token then
+  if not auth.oauth_authenticated() and request.headers.authorization ~= "Bearer " .. token then
     return {{
       action = "challenge",
       scheme = "Bearer",
@@ -518,7 +518,7 @@ return function(request, context, state)
   end
 
 {_token_assignment(options)}
-  if request.headers.authorization ~= "Bearer " .. token then
+  if not auth.oauth_authenticated() and request.headers.authorization ~= "Bearer " .. token then
     return {{
       action = "challenge",
       scheme = "Bearer",
@@ -615,7 +615,7 @@ return function(request, context, state)
   end
 
 {_token_assignment(options)}
-  if request.headers.authorization ~= "Bearer " .. token then
+  if not auth.oauth_authenticated() and request.headers.authorization ~= "Bearer " .. token then
     return {{
       action = "challenge",
       scheme = "Bearer",

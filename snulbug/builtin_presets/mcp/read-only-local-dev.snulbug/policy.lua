@@ -28,7 +28,7 @@ return function(request, context, state)
     }
   end
 
-  if request.headers.authorization ~= "Bearer " .. token then
+  if not auth.oauth_authenticated() and request.headers.authorization ~= "Bearer " .. token then
     return {
       action = "challenge",
       scheme = "Bearer",

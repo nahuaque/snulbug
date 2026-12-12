@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -98,6 +99,10 @@ def _normalize_decision(decision: Any) -> dict[str, Any]:
     if not isinstance(action, str):
         raise LuaDecisionError("Lua decision field 'action' must be a string")
     decision["action"] = action
+    if action == "rate_limit" and decision.get("key") is not None:
+        # Policies may partition by bearer credential. Neither evidence nor state
+        # should retain the raw key, including for previously generated bundles.
+        decision["key"] = "sha256:" + hashlib.sha256(str(decision["key"]).encode()).hexdigest()
     for metadata_field in ("reason", "reason_code"):
         if metadata_field in decision and not isinstance(decision[metadata_field], str):
             raise LuaDecisionError(f"Lua decision field {metadata_field!r} must be a string")
@@ -924,6 +929,12 @@ return function(source, source_name, instruction_limit)
 
   function auth.claims()
     return current_auth
+  end
+
+  function auth.oauth_authenticated()
+    return current_auth.enabled == true
+      and (current_auth.mode == "oauth-resource" or current_auth.mode == "enterprise-managed")
+      and current_auth.validation_method ~= nil
   end
 
   function auth.subject()

@@ -66,7 +66,7 @@ from .share_session import (
     update_share_session_model,
     write_share_session_model,
 )
-from .simulator import normalize_request
+from .simulator import normalize_request, preview_auth_context
 from .tool_risk import classify_mcp_tool_risks
 from .tunnel import (
     DEFAULT_NGROK_INTERNAL_ENDPOINT_NAME,
@@ -222,6 +222,7 @@ def create_mcp_share(
     lease = create_lease(
         share_dir / "leases.json",
         task=task,
+        capabilities=DEFAULT_SHARE_INVITE_CAPABILITIES if preset.removesuffix(".snulbug") == "tunnel-safe" else (),
         allow_tools=tools,
         allow_paths=paths,
         allow_hosts=hosts,
@@ -243,13 +244,7 @@ def create_mcp_share(
         force=force,
     )
 
-    client_headers = {
-        "Authorization": f"Bearer {bearer_token}",
-        lease_header: lease["token"],
-    }
-    cloudflare_headers = _mapping(quickstart.get("cloudflare")).get("client_headers")
-    if isinstance(cloudflare_headers, Mapping):
-        client_headers.update({str(key): str(value) for key, value in cloudflare_headers.items()})
+    client_headers = {**quickstart["client"]["headers"], lease_header: lease["token"]}
     client_config = _client_config(client_name, tunnel["client"]["url"], client_headers)
     client_config_path = share_dir / "mcp-client.json"
     _write_json(client_config_path, client_config, force=force)
@@ -1452,6 +1447,7 @@ def _share_acceptance_doctor_checks(
     directory: str | Path = ".",
     *,
     status: Mapping[str, Any] | None = None,
+    auth_mode: str | None = None,
     invite_id: str | None = None,
     live_checks: bool = False,
     timeout: float = 5.0,
@@ -1471,6 +1467,7 @@ def _share_acceptance_doctor_checks(
     if script is not None:
         _share_acceptance_policy_checks(
             checks,
+            auth_mode=auth_mode,
             script=script,
             status=status,
             target=target,
@@ -1901,6 +1898,7 @@ class ShareAcceptanceDoctorCheck(ShareDoctorCheck):
     def run(self, context: ShareDoctorContext) -> ShareDoctorCheckResult:
         result = _share_acceptance_doctor_checks(
             context.share_dir,
+            auth_mode=_mapping(_mapping(context.proxy_config).get("auth")).get("mode"),
             status=context.status,
             invite_id=context.state.get("invite_id") if isinstance(context.state.get("invite_id"), str) else None,
             live_checks=context.live_checks,
@@ -6821,16 +6819,18 @@ def _share_acceptance_compile_policy(policy_path: Path | None, checks: list[dict
 def _share_acceptance_policy_checks(
     checks: list[dict[str, Any]],
     *,
+    auth_mode: str | None,
     script: Any,
     status: Mapping[str, Any],
     target: Mapping[str, Any],
     tools: Sequence[Mapping[str, Any]],
 ) -> None:
     headers = _share_acceptance_client_headers(status)
+    auth = preview_auth_context(auth_mode, headers)
     tools_list = _share_acceptance_simulate(
         script,
         _share_acceptance_mcp_request("tools/list", headers=headers),
-        context={},
+        context=auth,
     )
     _add_share_acceptance_decision_check(
         checks,
@@ -6889,7 +6889,7 @@ def _share_acceptance_policy_checks(
         unknown_result = _share_acceptance_simulate(
             script,
             _share_acceptance_tool_request(unknown_tool, headers=headers),
-            context=_share_acceptance_context(target, tool=unknown_tool, active=True),
+            context={**auth, **_share_acceptance_context(target, tool=unknown_tool, active=True)},
         )
         _add_share_acceptance_decision_check(
             checks,
@@ -6906,7 +6906,7 @@ def _share_acceptance_policy_checks(
         allowed_result = _share_acceptance_simulate(
             script,
             _share_acceptance_tool_request(tool, headers=headers),
-            context=_share_acceptance_context(target, tool=tool, active=True),
+            context={**auth, **_share_acceptance_context(target, tool=tool, active=True)},
         )
         _add_share_acceptance_decision_check(
             checks,
@@ -6920,7 +6920,7 @@ def _share_acceptance_policy_checks(
         revoked_result = _share_acceptance_simulate(
             script,
             _share_acceptance_tool_request(tool, headers=headers),
-            context=_share_acceptance_context(target, tool=tool, active=False, reason_code="lease.revoked"),
+            context={**auth, **_share_acceptance_context(target, tool=tool, active=False, reason_code="lease.revoked")},
         )
         _add_share_acceptance_decision_check(
             checks,
@@ -6956,7 +6956,7 @@ def _share_acceptance_policy_checks(
     unknown_result = _share_acceptance_simulate(
         script,
         _share_acceptance_tool_request(unknown_tool, headers=headers),
-        context=_share_acceptance_context(target, tool=unknown_tool, active=True),
+        context={**auth, **_share_acceptance_context(target, tool=unknown_tool, active=True)},
     )
     _add_share_acceptance_decision_check(
         checks,
@@ -10367,6 +10367,7 @@ def _write_container_upstream_recipe(
     lease = create_lease(
         recipe_dir / "leases.json",
         task=f"{task} (container facade)",
+        capabilities=DEFAULT_SHARE_INVITE_CAPABILITIES if preset.removesuffix(".snulbug") == "tunnel-safe" else (),
         allow_tools=facade_tools,
         allow_paths=allowed_paths,
         allow_hosts=allowed_hosts,

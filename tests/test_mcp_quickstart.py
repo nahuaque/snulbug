@@ -151,7 +151,7 @@ def test_create_mcp_quickstart_cloudflare_oauth_resource_profile_writes_auth_blo
     assert proxy_config["auth"]["audience"] == "https://mcp.example.com/mcp"
     assert proxy_config["auth"]["required_scopes"] == ["mcp:connect", "mcp:tools.read"]
     assert proxy_config["auth"]["strip_authorization_upstream"] is True
-    assert result["client"]["headers"] == {"Authorization": "Bearer dev-secret"}
+    assert result["client"]["headers"] == {"Authorization": "Bearer ${SNULBUG_ACCESS_TOKEN}"}
 
 
 def test_create_mcp_quickstart_defaults_tailscale_to_funnel_public_profile(tmp_path):
@@ -197,7 +197,7 @@ def test_create_mcp_quickstart_tailscale_oauth_resource_profile_writes_auth_bloc
     assert proxy_config["auth"]["audience"] == "https://dev.tailnet.ts.net/mcp"
     assert proxy_config["auth"]["required_scopes"] == ["mcp:connect", "mcp:tools.read"]
     assert proxy_config["auth"]["strip_authorization_upstream"] is True
-    assert result["client"]["headers"] == {"Authorization": "Bearer dev-secret"}
+    assert result["client"]["headers"] == {"Authorization": "Bearer ${SNULBUG_ACCESS_TOKEN}"}
 
 
 def test_mcp_share_quickstart_cli_writes_compact_result(tmp_path, capsys):

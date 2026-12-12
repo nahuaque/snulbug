@@ -225,7 +225,8 @@ def test_share_console_previews_effective_access_from_active_invites(tmp_path):
     assert effective_access["schema"] == "snulbug.effective-access.v1"
     assert effective_access["ok"] is True
     assert effective_access["summary"]["allowed"] >= 1
-    assert effective_access["summary"]["blocked"] >= 1
+    assert effective_access["summary"]["blocked"] == 0
+    assert any(row["target_kind"] == "lease" and row["outcome"] == "allowed" for row in effective_access["rows"])
     assert effective_access["auth"]["label"] == "bearer token + lease"
     assert effective_access["auth"]["lease_required"] is True
     assert invite_rows

@@ -70,6 +70,14 @@ def simulate_policy(
     return result
 
 
+def preview_auth_context(mode: str | None, headers: dict[str, str]) -> dict[str, Any]:
+    """Model the post-validation boundary for offline previews, without fabricating claims."""
+    if mode not in {"oauth-resource", "enterprise-managed"}:
+        return {}
+    headers.pop("authorization", None)
+    return {"auth": {"mode": mode, "enabled": True, "validation_method": "simulation"}}
+
+
 def normalize_request(request: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
     if not isinstance(request, Mapping):
         raise TypeError("request JSON must be an object")

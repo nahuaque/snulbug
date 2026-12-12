@@ -602,6 +602,7 @@ def handle_mcp_share_command(args: argparse.Namespace, parser: argparse.Argument
                 result = create_lease(
                     args.file,
                     task=args.task,
+                    capabilities=args.capability,
                     allow_tools=args.allow_tool,
                     allow_paths=args.allow_path,
                     allow_hosts=args.allow_host,
@@ -1468,6 +1469,7 @@ def _add_share_lease_args(parser: argparse.ArgumentParser) -> None:
     lease_create = lease_subparsers.add_parser("create", help="create a task-scoped MCP capability lease")
     lease_create.add_argument("--file", type=Path, default=Path("leases.json"), help="lease JSON file")
     lease_create.add_argument("--task", required=True, help="human-readable task this lease grants")
+    lease_create.add_argument("--capability", action="append", default=[], help="temporary policy capability label")
     lease_create.add_argument("--allow-tool", action="append", required=True, help="allowed MCP tool name")
     add_allow_path_arg(lease_create, help="allowed path or path prefix")
     lease_create.add_argument("--allow-host", action="append", default=[], help="allowed URL host")

@@ -2649,7 +2649,7 @@ class ShareContractMiddleware:
         if response is not None:
             await self._send_metadata_response(scope, send, response)
             return
-        await self.app(scope, receive, send)
+        await self.app(_with_policy_context(scope, "lua", "share", self.metadata), receive, send)
 
     def _metadata_response(self, scope: Scope) -> dict[str, Any] | None:
         method = str(scope.get("method", "GET")).upper()

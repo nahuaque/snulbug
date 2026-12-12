@@ -48,7 +48,7 @@ from .share import (
 )
 from .share_runtime import ShareRuntime
 from .share_session import load_share_session_model, share_session_model_path, write_share_session_model
-from .simulator import normalize_request
+from .simulator import normalize_request, preview_auth_context
 
 DEFAULT_SHARE_CONSOLE_HOST = "127.0.0.1"
 DEFAULT_SHARE_CONSOLE_PORT = 8765
@@ -2405,6 +2405,7 @@ def _effective_access_preview(
         result["reason"] = "share client Authorization header is unavailable for local simulation"
         return result
 
+    preview_auth = preview_auth_context(share_auth.get("mode"), client_headers)
     try:
         script = compile_lua_file(policy_path)
     except Exception as exc:
@@ -2425,6 +2426,7 @@ def _effective_access_preview(
                 break
             row = _simulate_effective_access_row(
                 script=script,
+                preview_auth=preview_auth,
                 target=target,
                 tool=tool,
                 client_headers=client_headers,
@@ -2615,13 +2617,14 @@ def _effective_access_remaining_calls(target: Mapping[str, Any]) -> int | str | 
 def _simulate_effective_access_row(
     *,
     script: Any,
+    preview_auth: Mapping[str, Any],
     target: Mapping[str, Any],
     tool: Mapping[str, Any],
     client_headers: Mapping[str, str],
 ) -> dict[str, Any]:
     tool_name = str(tool.get("name") or "")
     request = _effective_access_tool_request(tool, client_headers)
-    context = _effective_access_context(target, tool)
+    context = {**preview_auth, **_effective_access_context(target, tool)}
     try:
         normalized_request, _body_read = normalize_request(request)
         trace = script.decide_with_trace(normalized_request, context, None)

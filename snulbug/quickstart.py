@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -237,16 +238,19 @@ def create_mcp_quickstart(
     client_url = f"http://{host}:{port}/mcp"
     record_path = _resolve_output(root, record_out)
     lease_path = _resolve_output(root, lease_file)
-    client_headers = {"Authorization": f"Bearer {effective_token}", **cloudflare_client_headers}
+    client_token = "${SNULBUG_ACCESS_TOKEN}" if auth_config else effective_token
+    client_headers = {"Authorization": f"Bearer {client_token}", **cloudflare_client_headers}
+    lease_command = (
+        f"uv run snulbug mcp share lease create --file {shlex.quote(str(lease_path))} "
+        f"--task 'Inspect docs' --allow-tool {shlex.quote(effective_tools[0])} --ttl 30m"
+    )
+    if preset.removesuffix(".snulbug") == "tunnel-safe":
+        lease_command += " --capability project_readonly"
     next_steps = [
         f"uv run snulbug mcp share run --config {config_path}",
-        (
-            "uv run snulbug mcp share lease create "
-            f"--file {lease_path} "
-            "--task 'Inspect docs' --allow-tool safe_read_file --ttl 30m"
-        ),
+        lease_command,
         f"configure your MCP client URL as {client_url}",
-        f"send Authorization: Bearer {effective_token}",
+        f"send Authorization: Bearer {client_token}",
         f"uv run snulbug mcp evidence inspect {record_path}",
         f"uv run snulbug mcp evidence inspect {audit_event_out} --kind audit",
     ]
@@ -267,15 +271,7 @@ def create_mcp_quickstart(
             ],
             commands=[
                 GeneratedCommand("proxy", next_steps[0 if validate else 2], "Start the MCP policy proxy"),
-                GeneratedCommand(
-                    "lease_create",
-                    (
-                        "uv run snulbug mcp share lease create "
-                        f"--file {lease_path} "
-                        "--task 'Inspect docs' --allow-tool safe_read_file --ttl 30m"
-                    ),
-                    "Create a task-scoped lease",
-                ),
+                GeneratedCommand("lease_create", lease_command, "Create a task-scoped lease"),
                 GeneratedCommand("inspect_session", f"uv run snulbug mcp evidence inspect {record_path}"),
                 GeneratedCommand(
                     "inspect_audit",
