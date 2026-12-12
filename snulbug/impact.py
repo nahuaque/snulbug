@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .leases import list_leases, preview_mcp_lease_coverage
-from .recorder import load_record_log
+from .recorder import load_record_log, recorded_policy_result
 from .redaction import build_audit_event
 from .simulator import simulate_policy
 
@@ -140,7 +140,7 @@ def _analyze_policy(
 
     for line, record in enumerate(records, start=1):
         event = build_audit_event(record, redact=False)
-        recorded = _recorded_result(record)
+        recorded = recorded_policy_result(record)
         try:
             actual = simulate_policy(
                 policy_path,
@@ -345,10 +345,6 @@ def _jsonrpc_request(record: Mapping[str, Any]) -> Mapping[str, Any] | None:
     except json.JSONDecodeError:
         return None
     return payload if isinstance(payload, Mapping) and not isinstance(payload, list) else None
-
-
-def _recorded_result(record: Mapping[str, Any]) -> Mapping[str, Any]:
-    return _mapping(record.get("result"))
 
 
 def _record_state_input(record: Mapping[str, Any]) -> Mapping[str, Any] | None:

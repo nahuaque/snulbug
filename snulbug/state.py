@@ -60,6 +60,7 @@ class BoundedPolicyState:
     key_prefix: str = ""
     read_only: bool = False
     operations: list[dict[str, Any]] = field(default_factory=list)
+    initial: dict[str, str | None] | None = field(default=None, repr=False)
 
     def lua_api(self) -> dict[str, Any]:
         return {
@@ -74,6 +75,8 @@ class BoundedPolicyState:
         self._ensure_operation_allowed()
         full_key = self._key(key)
         value = self.store.get(full_key)
+        if self.initial is not None:
+            self.initial.setdefault(full_key, value)
         self._record({"op": "get", "key": full_key, "hit": value is not None})
         return value
 
@@ -83,6 +86,7 @@ class BoundedPolicyState:
         full_key = self._key(key)
         state_value = self._value(value)
         ttl = self._ttl(options)
+        self._capture_before(full_key)
         self.store.put(full_key, state_value, ttl=ttl)
         self._record({"op": "put", "key": full_key, "value_bytes": len(state_value.encode("utf-8")), "ttl": ttl})
         return True
@@ -91,6 +95,7 @@ class BoundedPolicyState:
         self._require_write("delete")
         self._ensure_operation_allowed()
         full_key = self._key(key)
+        self._capture_before(full_key)
         deleted = self.store.delete(full_key)
         self._record({"op": "delete", "key": full_key, "deleted": deleted})
         return deleted
@@ -101,7 +106,12 @@ class BoundedPolicyState:
         full_key = self._key(key)
         increment = int(amount)
         ttl = self._ttl(options)
+        first = self._capture_before(full_key)
         value = self.store.incr(full_key, increment, ttl=ttl)
+        if first and self.initial is not None:
+            # The atomic counter may have advanced since the snapshot read.
+            if value != increment or self.initial[full_key] is not None:
+                self.initial[full_key] = str(value - increment)
         self._record({"op": "incr", "key": full_key, "amount": increment, "value": value, "ttl": ttl})
         return value
 
@@ -112,9 +122,18 @@ class BoundedPolicyState:
         expected_value = None if expected is None else self._value(expected)
         state_value = self._value(value)
         ttl = self._ttl(options)
+        first = self._capture_before(full_key)
         swapped = self.store.cas(full_key, expected_value, state_value, ttl=ttl)
+        if first and swapped and self.initial is not None:
+            self.initial[full_key] = expected_value
         self._record({"op": "cas", "key": full_key, "swapped": swapped, "ttl": ttl})
         return swapped
+
+    def _capture_before(self, key: str) -> bool:
+        if self.initial is None or key in self.initial:
+            return False
+        self.initial[key] = self.store.get(key)
+        return True
 
     def _key(self, key: Any) -> str:
         full_key = f"{self.key_prefix}{key}"
@@ -216,23 +235,35 @@ class MemoryStateStore:
 
 
 class DryRunStateStore:
-    def __init__(self, store: PolicyStateStore) -> None:
+    """Request-local shadow writes over the active policy's initial view."""
+
+    def __init__(self, store: PolicyStateStore, initial: Mapping[str, str | None] | None = None) -> None:
         self.store = store
+        self.overlay = dict(initial or {})
 
     def get(self, key: str) -> str | None:
-        return self.store.get(key)
+        if key not in self.overlay:
+            self.overlay[key] = self.store.get(key)
+        return self.overlay[key]
 
     def put(self, key: str, value: str, *, ttl: float | None = None) -> None:
-        return None
+        self.overlay[key] = value
 
     def delete(self, key: str) -> bool:
-        return self.store.get(key) is not None
+        existed = self.get(key) is not None
+        self.overlay[key] = None
+        return existed
 
     def incr(self, key: str, amount: int = 1, *, ttl: float | None = None) -> int:
-        return int(self.store.get(key) or "0") + amount
+        value = int(self.get(key) or "0") + amount
+        self.put(key, str(value))
+        return value
 
     def cas(self, key: str, expected: str | None, value: str, *, ttl: float | None = None) -> bool:
-        return self.store.get(key) == expected
+        if self.get(key) != expected:
+            return False
+        self.put(key, value)
+        return True
 
 
 class SnapshotStateStore:

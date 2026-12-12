@@ -189,6 +189,33 @@ def test_shadow_policy_state_writes_are_dry_run():
     assert captured["shadow"]["shadow"]["state_operations"][0]["op"] == "put"
 
 
+def test_shadow_uses_preimages_and_reads_its_own_writes():
+    store = MemoryStateStore()
+    store.put("test:existing", "original")
+    captured = {}
+
+    async def capture(scope, receive, send):
+        captured.update(scope["lua_shadow_trace"])
+        await app(scope, receive, send)
+
+    script = """
+        return function(request, context, state)
+          assert(state.cas("existing", "original", "changed"))
+          assert(state.get("existing") == "changed")
+          assert(state.delete("existing") and state.get("existing") == nil)
+          assert(state.incr("seen") == 1 and state.incr("seen") == 2)
+          state.put("ready", "yes")
+          assert(state.get("ready") == "yes")
+          return decision.allow("same")
+        end
+    """
+    middleware = LuaMiddleware(capture, script, shadow_script=script, state_store=store, state_key_prefix="test:")
+    run_asgi(middleware)
+    assert captured["ok"] and not captured["changed"]
+    assert store.get("test:existing") is None
+    assert store.get("test:seen") == "2"
+
+
 def run_asgi(middleware, *, headers=None) -> list[dict[str, Any]]:
     scope = {
         "type": "http",

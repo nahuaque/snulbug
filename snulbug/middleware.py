@@ -136,8 +136,17 @@ class LuaMiddleware:
         script = self._script(child_scope)
         context = child_scope.get(self.config.context_scope_key, {})
         policy_state = self._state_for_request()
+        state = child_scope.get("state")
+        replay_state = state.get("snulbug_replay_state") if isinstance(state, Mapping) else None
+        initial: dict[str, str | None] = {}
+        if policy_state is not None and (isinstance(replay_state, dict) or self._shadow_script is not None):
+            policy_state.initial = initial
         inputs = PolicyInput(request, context, parse_policy_body(body, child_scope) if self.config.read_body else None)
         execution = script.evaluate(inputs, policy_state)
+        if policy_state is not None and isinstance(replay_state, dict):
+            replay_state["initial_state"] = {
+                key.removeprefix(self.state_key_prefix): value for key, value in initial.items() if value is not None
+            }
         decision = execution.decision
         action = _validate_action(decision)
         if self.config.trace and action != "confirm":
@@ -150,7 +159,7 @@ class LuaMiddleware:
                 inputs,
                 active_decision=decision,
                 body_read=self.config.read_body,
-                shadow_state=self._shadow_state_for_request(),
+                shadow_state=self._shadow_state_for_request(initial),
             )
 
         if _confirmation_required(action, decision):
@@ -330,11 +339,11 @@ class LuaMiddleware:
             key_prefix=self.state_key_prefix,
         )
 
-    def _shadow_state_for_request(self) -> BoundedPolicyState | None:
+    def _shadow_state_for_request(self, initial: Mapping[str, str | None]) -> BoundedPolicyState | None:
         if self.state_store is None:
             return None
         return BoundedPolicyState(
-            DryRunStateStore(self.state_store),
+            DryRunStateStore(self.state_store, initial),
             limits=self.state_limits,
             key_prefix=self.state_key_prefix,
         )
@@ -542,6 +551,7 @@ def _attach_trace_with_decision(
     confirmation: Mapping[str, Any] | None = None,
 ) -> None:
     payload = _trace_payload(trace, body_read=body_read)
+    payload["policy_decision"] = trace.decision
     payload["action"] = decision["action"]
     payload["decision"] = dict(decision)
     if confirmation is not None:

@@ -70,6 +70,14 @@ def redact_secrets(value: Any, config: RedactionConfig | None = None) -> Any:
     return _redact(value, redactor, key=None)
 
 
+def policy_result_allowed(result: Mapping[str, Any]) -> bool:
+    """Distinguish a live limit denial from a policy proposing a rate limit."""
+    action = result.get("action", _mapping(result.get("decision")).get("action"))
+    if action == "rate_limit":
+        return _mapping(_mapping(result.get("trace")).get("rate_limit")).get("allowed") is not False
+    return action in {"continue", "set_context", "rewrite"}
+
+
 def build_audit_event(record: Mapping[str, Any], *, redact: bool = True) -> dict[str, Any]:
     """Build a compact JSONL audit event from a request record."""
 
@@ -77,6 +85,8 @@ def build_audit_event(record: Mapping[str, Any], *, redact: bool = True) -> dict
     result = _mapping(record.get("result"))
     decision = _mapping(result.get("decision"))
     action = str(result.get("action", decision.get("action", "")))
+    allowed = policy_result_allowed(result)
+    limited = action == "rate_limit" and not allowed
     event: dict[str, Any] = {
         "type": "snulbug.audit",
         "version": 1,
@@ -91,10 +101,10 @@ def build_audit_event(record: Mapping[str, Any], *, redact: bool = True) -> dict
         "mcp": _mcp_summary(request, decision),
         "decision": {
             "action": action,
-            "allowed": action in {"continue", "set_context", "rewrite", "rate_limit"},
-            "status": decision.get("status"),
-            "reason": decision.get("reason"),
-            "reason_code": decision.get("reason_code"),
+            "allowed": allowed,
+            "status": decision.get("status", 429) if limited else decision.get("status"),
+            "reason": "Rate limit exceeded" if limited else decision.get("reason"),
+            "reason_code": "lua.rate_limit_exceeded" if limited else decision.get("reason_code"),
             "context": decision.get("context", {}),
             "confirmation": decision.get("confirmation"),
         },

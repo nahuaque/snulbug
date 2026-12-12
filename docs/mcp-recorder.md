@@ -163,8 +163,16 @@ Each line is one JSON object:
 }
 ```
 
-When a state snapshot is supplied, the record stores it as `state.input` and
-replay starts from the same state.
+Replay starts from `state.input`. Live recording captures initial values for
+keys the Lua policy touches, not the whole store. Treat these records as
+sensitive even with redaction on. Audit events omit the snapshot. Concurrent
+changes between operations and TTL expiry are not simulated.
+
+Audit and learning use the enforced outcome: a rejected rate limit is blocked,
+even though the Lua action is `rate_limit`. Replay compares the Lua decisions,
+not live counters or human answers. For confirmations, the original prompt
+decision is in `result.trace.policy_decision` and the final outcome is in
+`result.decision`. Replaying a prompt does not ask for approval or grant access.
 
 Audit events have this shape:
 

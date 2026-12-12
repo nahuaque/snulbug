@@ -15,6 +15,7 @@ from .policy_review import (
     policy_capability_surface,
 )
 from .recorder import RECORD_TYPE, load_record_log
+from .redaction import policy_result_allowed
 from .runtime import lua_literal
 from .simulator import simulate_policy
 
@@ -663,7 +664,7 @@ def _verify_baseline_records(policy_path: Path, source_log: Any) -> dict[str, An
         if record.get("type") != RECORD_TYPE:
             continue
         recorded = _mapping(record.get("result"))
-        if recorded.get("action") not in {"continue", "set_context", "rewrite", "rate_limit"}:
+        if not policy_result_allowed(recorded):
             continue
         checked += 1
         result = simulate_policy(
@@ -672,7 +673,7 @@ def _verify_baseline_records(policy_path: Path, source_log: Any) -> dict[str, An
             context=_optional_mapping(record.get("context")),
             state_snapshot=_record_state_input(record),
         )
-        if result.get("action") not in {"continue", "set_context", "rewrite", "rate_limit"}:
+        if not policy_result_allowed(result):
             failures.append(
                 {
                     "line": index,

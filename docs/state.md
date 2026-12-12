@@ -32,6 +32,11 @@ application = LuaMiddleware(
 
 Use Redis for distributed rate limits or global policy state.
 
+Shadow policies start with the first values observed by the active policy for
+keys it touched. Other keys are read on demand. Shadow writes are visible to
+later operations in that evaluation and discarded afterward. This is not a
+transactional snapshot. See [recording state for replay](mcp-recorder.md#jsonl-record-shape).
+
 Fabric runtime state uses the same adapter vocabulary, but stores the managed
 gateway's latest data-plane status instead of Lua policy keys:
 

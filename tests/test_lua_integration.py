@@ -7,7 +7,10 @@ from test_proxy import make_oauth_token, run_asgi, write_hs256_jwks
 
 from snulbug import MemoryStateStore, create_mcp_share, create_proxy_application, load_record_log, replay_record_log
 from snulbug.config import load_mcp_proxy_config
+from snulbug.impact import analyze_mcp_impact
+from snulbug.learn import learn_mcp_policy
 from snulbug.proxy import ReverseProxyApp, _json_response
+from snulbug.recorder import record_audit_event
 from snulbug.runtime import compile_lua_script, parse_policy_body
 from snulbug.schema_policy import SchemaPolicyConfig, observe_mcp_tool_schemas
 
@@ -154,3 +157,66 @@ def test_task_support_reaches_policy_and_replay(tmp_path, upstream):
     assert load_record_log(log)[0]["result"]["decision"]["body"] == "required"
     assert replay_record_log(log)["ok"]
     assert not upstream
+
+
+def test_learning_and_audit_follow_enforced_rate_limit(tmp_path, upstream, monkeypatch):
+    policy = tmp_path / "policy.lua"
+    policy.write_text('return function() return decision.rate_limit("session", 1, 60) end')
+    log = tmp_path / "records.jsonl"
+    app = create_proxy_application("http://localhost", policy, record_out=log)
+    with monkeypatch.context() as clock:
+        clock.setattr("snulbug.middleware.time.time", lambda: 1800)
+        assert rpc(app, {}) == 200
+        assert rpc(app, {}, "tools/call", {"name": "unseen"}) == 429
+    assert upstream == ["tools/list"]
+    allowed, denied = map(record_audit_event, load_record_log(log))
+    assert allowed["decision"]["allowed"]
+    assert denied["decision"]["allowed"] is False
+    assert denied["decision"]["status"] == 429
+    assert denied["decision"]["reason_code"] == "lua.rate_limit_exceeded"
+    model = learn_mcp_policy(log, tmp_path / "learned")
+    assert model["allowed_event_count"] == model["blocked_event_count"] == 1
+    assert model["tools"] == []
+    assert replay_record_log(log)["ok"]
+
+
+def test_confirm_replay_compares_prompts_not_human_answers(tmp_path, upstream):
+    policy = tmp_path / "policy.lua"
+    policy.write_text('return function() return decision.confirm("Continue?") end')
+    log = tmp_path / "records.jsonl"
+    answers = iter([True, False])
+    app = create_proxy_application(
+        "http://localhost", policy, record_out=log, confirm_handler=lambda *_: {"approved": next(answers)}
+    )
+    assert rpc(app, {}) == 200
+    assert rpc(app, {}) == 403
+    assert upstream == ["tools/list"]
+    assert [record_audit_event(r)["decision"]["allowed"] for r in load_record_log(log)] == [True, False]
+    assert replay_record_log(log)["ok"]
+    assert analyze_mcp_impact(log, policy=policy)["policy"]["unchanged"] == 2
+    policy.write_text('return function() return decision.confirm("Different question?") end')
+    assert replay_record_log(log)["changed"] == 2
+
+
+def test_live_state_records_only_touched_preimages(tmp_path, upstream):
+    policy = tmp_path / "policy.lua"
+    policy.write_text("""
+        return function(request, context, state)
+          if state.incr("visits") > 1 then return decision.reject(409, "repeat") end
+          return decision.allow("first")
+        end
+    """)
+    store = MemoryStateStore()
+    store.put("unrelated", "do-not-export")
+    log = tmp_path / "records.jsonl"
+    app = create_proxy_application("http://localhost", policy, state_store=store, record_out=log)
+    assert rpc(app, {}) == 200
+    assert rpc(app, {}) == 409
+    assert upstream == ["tools/list"]
+    first, second = load_record_log(log)
+    assert first["state"]["input"]["initial_state"] == {}
+    assert second["state"]["input"]["initial_state"] == {"visits": "1"}
+    assert "do-not-export" not in log.read_text()
+    assert "state" not in record_audit_event(second)
+    assert replay_record_log(log)["ok"]
+    assert store.get("visits") == "2"

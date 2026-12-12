@@ -100,7 +100,7 @@ from .middleware import ASGIApp, LuaConfig, LuaMiddleware, Receive, Scope, Send
 from .policy_backoff import PolicyBackoffConfig
 from .public_origin import PublicOriginMiddleware
 from .recorder import append_record, build_request_record, record_audit_event
-from .redaction import RedactionConfig, redact_secrets
+from .redaction import RedactionConfig, policy_result_allowed, redact_secrets
 from .request_explanations import (
     upstream_failure,
     upstream_failure_message,
@@ -2093,13 +2093,16 @@ class ProxyRecorderMiddleware:
             await send(message)
 
         replay_context: dict[str, Any] = {}
+        replay_state: dict[str, Any] = {}
         if self.record_out is not None:
             state = _ensure_scope_state(scope)
             state["snulbug_replay_context"] = replay_context
+            state["snulbug_replay_state"] = replay_state
             try:
                 await self.app(scope, replay_receive, recording_send)
             finally:
                 state.pop("snulbug_replay_context", None)
+                state.pop("snulbug_replay_state", None)
         else:
             await self.app(scope, replay_receive, recording_send)
         if _internal_probe_metadata(scope, body):
@@ -2110,6 +2113,7 @@ class ProxyRecorderMiddleware:
             _scope_to_record_request(scope, body),
             _trace_result(scope),
             context=replay_context or None,
+            state_snapshot=replay_state or None,
             response=response,
             metadata=metadata,
             redact=self.redact_records
@@ -4191,7 +4195,7 @@ def _composed_access_metadata(scope: Scope, *, lease: Mapping[str, Any] | None =
         lease_allowed = None
     lease_presented_rejected = lease_enabled and lease_metadata.get("checked") is True and lease_allowed is False
     lua_action = decision.get("action") or trace.get("action")
-    lua_allowed = lua_action in {"continue", "set_context", "rewrite", "rate_limit"}
+    lua_allowed = policy_result_allowed(trace)
 
     allowed = (
         (not oauth_enabled or oauth_allowed is True)
@@ -4212,6 +4216,8 @@ def _composed_access_metadata(scope: Scope, *, lease: Mapping[str, Any] | None =
         reason_code = str(lease_metadata.get("reason_code") or "lease.rejected")
     elif lease_required_for_request and lease_allowed is not True:
         reason_code = str(lease_metadata.get("reason_code") or "lease.required")
+    elif not lua_allowed and lua_action == "rate_limit":
+        reason_code = "lua.rate_limit_exceeded"
     elif not lua_allowed:
         reason_code = str(decision.get("reason_code") or "lua.rejected")
     elif oauth_enabled and lease_required_for_request:

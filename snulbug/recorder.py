@@ -173,7 +173,7 @@ def _replay_record(
         }
 
     recorded = _recorded_result(record)
-    recorded_decision = recorded.get("decision") if isinstance(recorded, Mapping) else None
+    recorded_decision = recorded_policy_result(record).get("decision")
     actual_decision = result.get("decision")
     changed = actual_decision != recorded_decision
     return {
@@ -212,6 +212,16 @@ def _record_state_input(record: Mapping[str, Any]) -> Mapping[str, Any] | None:
 
 def _recorded_result(record: Mapping[str, Any]) -> Mapping[str, Any]:
     return _mapping(record.get("result"), "result")
+
+
+def recorded_policy_result(record: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Replay the policy's prompt, never a person's approval or denial."""
+    result = _recorded_result(record)
+    trace = result.get("trace")
+    original = trace.get("policy_decision") if isinstance(trace, Mapping) else None
+    if isinstance(original, Mapping):
+        return {**result, "action": original["action"], "decision": original}
+    return result
 
 
 def _mapping(value: Any, label: str) -> Mapping[str, Any]:
