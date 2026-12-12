@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,6 +18,52 @@ class LuaDecisionError(ValueError):
 
 
 LuaValue = str | int | float | bool | None | list["LuaValue"] | dict[str, "LuaValue"]
+
+
+def lua_literal(value: str | int | float | bool) -> str:
+    """Lua strings use UTF-8 and decimal byte escapes, not JSON unicode escapes."""
+    if not isinstance(value, str):
+        return json.dumps(value, allow_nan=False)
+    return (
+        '"'
+        + "".join(
+            f"\\{ord(char):03d}" if ord(char) < 32 else "\\" + char if char in {'"', "\\"} else char for char in value
+        )
+        + '"'
+    )
+
+
+def _invalid_constant(value: str) -> None:
+    raise ValueError(f"invalid JSON number: {value}")
+
+
+def parse_policy_body(body: bytes | str, scope: dict[str, Any] | None = None) -> Any:
+    """Cache only within the ASGI request; a body rewrite invalidates the parsed value."""
+    cache_key = "snulbug.parsed_body"
+    if scope is not None:
+        cached = scope.get(cache_key)
+        if cached is not None and cached[0] == body:
+            return cached[1]
+    try:
+        source = body.decode("utf-8") if isinstance(body, bytes) else body
+        value = json.loads(source, parse_constant=_invalid_constant) if source else None
+    except (ValueError, RecursionError):
+        value = None
+    if scope is not None:
+        scope[cache_key] = (body, value)
+    return value
+
+
+@dataclass(frozen=True)
+class PolicyInput:
+    request: Mapping[str, Any]
+    context: Mapping[str, Any]
+    body: Any
+
+    @classmethod
+    def from_request(cls, request: Mapping[str, Any], context: Mapping[str, Any] | None = None) -> PolicyInput:
+        body = request.get("body")
+        return cls(request, context or {}, parse_policy_body(body) if isinstance(body, (str, bytes)) else None)
 
 
 @dataclass(frozen=True)
@@ -45,6 +92,9 @@ class CompiledLuaScript:
     source_name: str
     _runtime: Any = field(repr=False)
     _handler: Any = field(repr=False)
+    _mark_array: Any = field(repr=False)
+    _null: Any = field(repr=False)
+    _json_kind: Any = field(repr=False)
     capabilities: list[dict[str, Any]] = field(default_factory=list)
 
     def decide(self, request: Mapping[str, Any], context: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -56,20 +106,34 @@ class CompiledLuaScript:
         context: Mapping[str, Any] | None = None,
         state: Any = None,
     ) -> LuaDecisionTrace:
-        request_table = _to_lua(self._runtime, request)
-        context_table = _to_lua(self._runtime, context or {})
-        state_table = _to_lua(self._runtime, _state_api(state))
+        return self.evaluate(PolicyInput.from_request(request, context), state)
 
+    def _json_value(self, value: Any) -> Any:
+        if value is None:
+            return self._null
+        if isinstance(value, dict):
+            return self._runtime.table_from({k: self._json_value(v) for k, v in value.items()})
+        if isinstance(value, list):
+            return self._mark_array(self._runtime.table_from([self._json_value(v) for v in value]))
+        return value
+
+    def evaluate(self, inputs: PolicyInput, state: Any = None) -> LuaDecisionTrace:
         started_at = perf_counter()
         try:
-            result = self._handler(request_table, context_table, state_table)
+            body = self._json_value(inputs.body) if isinstance(inputs.body, (dict, list)) else None
+            result = self._handler(
+                _to_lua(self._runtime, inputs.request),
+                _to_lua(self._runtime, inputs.context),
+                _to_lua(self._runtime, _state_api(state)),
+                body,
+            )
         except LuaDecisionError:
             raise
         except Exception as exc:  # Lupa raises LuaError, but do not import it at module import time.
             raise LuaRuntimeError(f"Lua script {self.source_name!r} failed: {exc}") from exc
         duration_ms = (perf_counter() - started_at) * 1000
 
-        execution = _from_lua(result)
+        execution = _from_lua(result, self._json_kind)
         if not isinstance(execution, dict):
             raise LuaDecisionError("Lua runtime returned an invalid execution result")
 
@@ -160,18 +224,17 @@ def compile_lua_script(
     except Exception as exc:
         raise LuaRuntimeError(f"Could not compile Lua script {source_name!r}: {exc}") from exc
 
-    if isinstance(loaded, tuple):
-        handler = loaded[0]
-        capabilities = _normalize_capability_declarations(_from_lua(loaded[1] if len(loaded) > 1 else None))
-    else:
-        handler = loaded
-        capabilities = []
+    handler, declarations, mark_array, null, json_kind = loaded
+    capabilities = _normalize_capability_declarations(_from_lua(declarations))
 
     return CompiledLuaScript(
         source_name=source_name,
         capabilities=capabilities,
         _runtime=runtime,
         _handler=handler,
+        _mark_array=mark_array,
+        _null=null,
+        _json_kind=json_kind,
     )
 
 
@@ -202,20 +265,24 @@ def _to_lua(runtime: Any, value: Any) -> Any:
 
 def _state_api(state: Any) -> Any:
     if state is None:
-        return {}
+        return None
     if hasattr(state, "lua_api"):
         return state.lua_api()
     return state
 
 
-def _from_lua(value: Any) -> Any:
+def _from_lua(value: Any, json_kind: Any = None) -> Any:
     if _is_lua_table(value):
         keys = list(value.keys())
-        if keys and all(isinstance(key, int) for key in keys):
-            max_key = max(keys)
-            if sorted(keys) == list(range(1, max_key + 1)):
-                return [_from_lua(value[index]) for index in range(1, max_key + 1)]
-        return {str(key): _from_lua(value[key]) for key in keys}
+        if not keys and json_kind is not None:
+            kind = json_kind(value)
+            if kind == "null":
+                return None
+            if kind == "array":
+                return []
+        if keys and all(type(key) is int and 1 <= key <= len(keys) for key in keys):
+            return [_from_lua(value[index], json_kind) for index in range(1, len(keys) + 1)]
+        return {str(key): _from_lua(value[key], json_kind) for key in keys}
     return value
 
 
@@ -303,195 +370,19 @@ return function(source, source_name, instruction_limit)
     },
   }
 
+  -- JSON values come from the same decoder as the proxy. Tags are private
+  -- to the loader; in particular, [] and {} must remain distinguishable.
+  local array_tag = {}
   local json_null = {}
-
-  local function json_error(message)
-    error("invalid JSON body: " .. message, 0)
+  local function mark_array(value)
+    return setmetatable(value, array_tag)
   end
 
-  local function json_skip_ws(source, index)
-    while true do
-      local char = string.sub(source, index, index)
-      if char == " " or char == "\n" or char == "\r" or char == "\t" then
-        index = index + 1
-      else
-        return index
-      end
-    end
-  end
-
-  local function json_parse_string(source, index)
-    local result = {}
-    index = index + 1
-    while index <= #source do
-      local char = string.sub(source, index, index)
-      if char == '"' then
-        return table.concat(result), index + 1
-      end
-      if char == "\\" then
-        local escape = string.sub(source, index + 1, index + 1)
-        if escape == '"' or escape == "\\" or escape == "/" then
-          table.insert(result, escape)
-          index = index + 2
-        elseif escape == "b" then
-          table.insert(result, "\b")
-          index = index + 2
-        elseif escape == "f" then
-          table.insert(result, "\f")
-          index = index + 2
-        elseif escape == "n" then
-          table.insert(result, "\n")
-          index = index + 2
-        elseif escape == "r" then
-          table.insert(result, "\r")
-          index = index + 2
-        elseif escape == "t" then
-          table.insert(result, "\t")
-          index = index + 2
-        elseif escape == "u" then
-          local hex = string.sub(source, index + 2, index + 5)
-          if not string.match(hex, "^%x%x%x%x$") then
-            json_error("bad unicode escape")
-          end
-          local codepoint = tonumber(hex, 16)
-          if codepoint < 128 then
-            table.insert(result, string.char(codepoint))
-          else
-            table.insert(result, "?")
-          end
-          index = index + 6
-        else
-          json_error("bad string escape")
-        end
-      else
-        table.insert(result, char)
-        index = index + 1
-      end
-    end
-    json_error("unterminated string")
-  end
-
-  local json_parse_value
-
-  local function json_parse_array(source, index)
-    local result = {}
-    index = json_skip_ws(source, index + 1)
-    if string.sub(source, index, index) == "]" then
-      return result, index + 1
-    end
-    while true do
-      local value
-      value, index = json_parse_value(source, index)
-      table.insert(result, value)
-      index = json_skip_ws(source, index)
-      local char = string.sub(source, index, index)
-      if char == "]" then
-        return result, index + 1
-      end
-      if char ~= "," then
-        json_error("expected ',' or ']' in array")
-      end
-      index = json_skip_ws(source, index + 1)
-    end
-  end
-
-  local function json_parse_object(source, index)
-    local result = {}
-    index = json_skip_ws(source, index + 1)
-    if string.sub(source, index, index) == "}" then
-      return result, index + 1
-    end
-    while true do
-      if string.sub(source, index, index) ~= '"' then
-        json_error("expected object key")
-      end
-      local key
-      key, index = json_parse_string(source, index)
-      index = json_skip_ws(source, index)
-      if string.sub(source, index, index) ~= ":" then
-        json_error("expected ':' after object key")
-      end
-      index = json_skip_ws(source, index + 1)
-      result[key], index = json_parse_value(source, index)
-      index = json_skip_ws(source, index)
-      local char = string.sub(source, index, index)
-      if char == "}" then
-        return result, index + 1
-      end
-      if char ~= "," then
-        json_error("expected ',' or '}' in object")
-      end
-      index = json_skip_ws(source, index + 1)
-    end
-  end
-
-  local function json_parse_number(source, index)
-    local start = index
-    local char = string.sub(source, index, index)
-    if char == "-" then
-      index = index + 1
-    end
-    while string.match(string.sub(source, index, index), "%d") do
-      index = index + 1
-    end
-    if string.sub(source, index, index) == "." then
-      index = index + 1
-      while string.match(string.sub(source, index, index), "%d") do
-        index = index + 1
-      end
-    end
-    char = string.sub(source, index, index)
-    if char == "e" or char == "E" then
-      index = index + 1
-      char = string.sub(source, index, index)
-      if char == "+" or char == "-" then
-        index = index + 1
-      end
-      while string.match(string.sub(source, index, index), "%d") do
-        index = index + 1
-      end
-    end
-    local value = tonumber(string.sub(source, start, index - 1))
-    if value == nil then
-      json_error("bad number")
-    end
-    return value, index
-  end
-
-  function json_parse_value(source, index)
-    index = json_skip_ws(source, index)
-    local char = string.sub(source, index, index)
-    if char == '"' then
-      return json_parse_string(source, index)
-    end
-    if char == "{" then
-      return json_parse_object(source, index)
-    end
-    if char == "[" then
-      return json_parse_array(source, index)
-    end
-    if string.sub(source, index, index + 3) == "true" then
-      return true, index + 4
-    end
-    if string.sub(source, index, index + 4) == "false" then
-      return false, index + 5
-    end
-    if string.sub(source, index, index + 3) == "null" then
-      return json_null, index + 4
-    end
-    return json_parse_number(source, index)
-  end
-
-  local function json_decode(source)
-    if type(source) ~= "string" or source == "" then
-      return nil
-    end
-    local value, index = json_parse_value(source, 1)
-    index = json_skip_ws(source, index)
-    if index <= #source then
-      json_error("trailing content")
-    end
-    return value
+  local function json_kind(value)
+    if value == json_null then return "null" end
+    if type(value) ~= "table" then return type(value) end
+    if getmetatable(value) == array_tag then return "array" end
+    return "object"
   end
 
   local function options_table(options)
@@ -564,7 +455,7 @@ return function(source, source_name, instruction_limit)
     if type(value) ~= "table" then
       return false
     end
-    return value[1] ~= nil
+    return json_kind(value) == "array" or value[1] ~= nil
   end
 
   local declared_capabilities = {}
@@ -1496,17 +1387,14 @@ return function(source, source_name, instruction_limit)
 
   local mcp = {}
 
+  local current_body
   function mcp.body(request)
-    if request.__mcp_body_cached then
-      return request.__mcp_body
-    end
-    local ok, value = pcall(json_decode, request.body or "")
-    request.__mcp_body_cached = true
-    if not ok or type(value) ~= "table" then
-      return nil
-    end
-    request.__mcp_body = value
-    return value
+    if request == current_request then return current_body end
+    return nil
+  end
+
+  function mcp.json_type(value)
+    return json_kind(value)
   end
 
   function mcp.call(request)
@@ -3277,7 +3165,7 @@ return function(source, source_name, instruction_limit)
     error("Lua script must return a function(request, context)")
   end
 
-  return function(request, context, state)
+  return function(request, context, state, body)
     local instruction_count = 0
     local function check_instruction_limit()
       instruction_count = instruction_count + 1000
@@ -3293,13 +3181,15 @@ return function(source, source_name, instruction_limit)
     set_auth_context(context)
     set_lease_context(context)
     current_request = request
+    current_body = body
     set_share_context(context)
     set_upstream_context(context)
     set_intent_context(context)
-    local ok, result = pcall(handler, request, context, state or {})
+    local ok, result = pcall(handler, request, context, state)
     set_auth_context({})
     set_lease_context({})
     current_request = {}
+    current_body = nil
     set_share_context({})
     set_upstream_context({})
     set_intent_context({})
@@ -3315,6 +3205,6 @@ return function(source, source_name, instruction_limit)
       decision = result,
       instruction_count = instruction_count,
     }
-  end, declared_capabilities
+  end, declared_capabilities, mark_array, json_null, json_kind
 end
 """

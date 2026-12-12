@@ -73,6 +73,21 @@ def test_learn_mcp_policy_generates_enforcing_bundle(tmp_path):
     assert unknown_argument["decision"]["reason_code"] == "mcp.learn.argument_not_observed"
 
 
+def test_learn_round_trips_unicode_prompt_names(tmp_path):
+    log = tmp_path / "observed.jsonl"
+    policy = tmp_path / "policy.lua"
+    policy.write_text('return function() return "continue" end')
+    request = {
+        "method": "POST",
+        "path": "/mcp",
+        "body": json.dumps({"jsonrpc": "2.0", "id": 1, "method": "prompts/get", "params": {"name": "Überblick"}}),
+    }
+    append_record(log, record_policy_request(policy, request))
+    output = tmp_path / "learned.snulbug"
+    assert learn_mcp_policy(log, output)["ok"]
+    assert simulate_policy(output / "policy.lua", request)["action"] == "continue"
+
+
 def test_mcp_policy_learn_cli_writes_bundle(tmp_path, capsys):
     log = write_observed_log(tmp_path)
     output = tmp_path / "learned.snulbug"

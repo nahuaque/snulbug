@@ -7,6 +7,8 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
+from .runtime import lua_literal
+
 PRESET_GROUP = "mcp"
 PRESET_SUFFIX = ".snulbug"
 DEFAULT_TOKEN = "local-dev-secret"
@@ -745,7 +747,7 @@ def _lua_identifier(value: str) -> str:
 
 
 def _lua_escape(value: str) -> str:
-    return value.replace("\\", "\\\\").replace('"', '\\"')
+    return lua_literal(value)[1:-1]
 
 
 def _write_generated_readme(root: Path, preset: str, options: McpPolicyOptions) -> None:

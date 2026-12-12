@@ -66,6 +66,28 @@ def test_generate_mcp_schema_policy_scores_and_enforces_catalog(tmp_path):
     assert unknown["decision"]["reason_code"] == "mcp.schema.tool_not_allowed"
 
 
+def test_generated_policy_distinguishes_empty_objects_arrays_and_null(tmp_path):
+    responses = _schema_responses()
+    schema = responses["tools/list"]["result"]["tools"][0]["inputSchema"]
+    schema["properties"].update(
+        {
+            "obj": {"type": "object"},
+            "arr": {"type": "array"},
+            "entry": {"type": "null"},
+            "title": {"type": "string", "enum": ["Überblick"]},
+        }
+    )
+    result = generate_mcp_schema_policy(
+        build_mcp_schema_catalog(responses), tmp_path / "policy", options=SchemaPolicyOptions(token="dev-secret")
+    )
+    assert result["ok"]
+    args = {"path": "README.md", "obj": {}, "arr": [], "entry": None, "title": "Überblick"}
+    for update in [{}, {"arr": {}}, {"obj": []}, {"entry": []}]:
+        request = _request("tools/call", {"name": "read_file", "arguments": {**args, **update}})
+        result = simulate_policy(tmp_path / "policy/policy.lua", request)
+        assert result["action"] == ("reject" if update else "continue")
+
+
 def test_score_mcp_schema_catalog_returns_tool_risk_summary():
     catalog = build_mcp_schema_catalog(_schema_responses(), label="demo")
 

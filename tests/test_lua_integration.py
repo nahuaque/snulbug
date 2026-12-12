@@ -8,6 +8,8 @@ from test_proxy import make_oauth_token, run_asgi, write_hs256_jwks
 from snulbug import MemoryStateStore, create_mcp_share, create_proxy_application, load_record_log, replay_record_log
 from snulbug.config import load_mcp_proxy_config
 from snulbug.proxy import ReverseProxyApp, _json_response
+from snulbug.runtime import compile_lua_script, parse_policy_body
+from snulbug.schema_policy import SchemaPolicyConfig, observe_mcp_tool_schemas
 
 
 @pytest.fixture
@@ -96,3 +98,59 @@ def test_contract_is_available_to_lua_and_replay(tmp_path, upstream):
     assert "private" not in record["context"]["share"]
     assert replay_record_log(log)["ok"]
     assert upstream == ["tools/list"]
+
+
+@pytest.mark.parametrize("ascii_only", [True, False])
+def test_policy_body_is_decoded_before_lua_with_json_types(ascii_only):
+    script = compile_lua_script("""
+        return function(request, context, state)
+          local args = mcp.call(request).args
+          return decision.allow("types", {
+            path = args.path, decoded = args.data, empty = mcp.json_type(args.data.empty),
+            object = mcp.json_type(args.data.object), null = mcp.json_type(args.data.null),
+            missing = mcp.json_type(args.absent), no_state = state == nil
+          })
+        end
+    """)
+    data = {"empty": [], "object": {}, "null": None}
+    args = {"path": "docs/Grüße-\U0001f600.md", "data": data, "notes": "x" * 32768}
+    body = json.dumps({"method": "tools/call", "params": {"name": "read", "arguments": args}}, ensure_ascii=ascii_only)
+    result = script.decide({"body": body})
+    assert result["context"] == {
+        "path": args["path"],
+        "decoded": data,
+        "empty": "array",
+        "object": "object",
+        "null": "null",
+        "missing": "nil",
+        "no_state": True,
+    }
+
+
+def test_parsed_body_cache_tracks_rewrites():
+    scope = {}
+    first = parse_policy_body(b'{"id":1}', scope)
+    assert parse_policy_body(b'{"id":1}', scope) is first
+    assert parse_policy_body(b'{"id":2}', scope) == {"id": 2}
+    assert parse_policy_body(b'{"id":', scope) is None
+
+
+def test_task_support_reaches_policy_and_replay(tmp_path, upstream):
+    store = MemoryStateStore()
+    tool = {"name": "read", "inputSchema": {"type": "object"}, "execution": {"taskSupport": "required"}}
+    observe_mcp_tool_schemas(
+        _json_response({"result": {"tools": [tool]}}),
+        request={"method": "tools/list"},
+        config=SchemaPolicyConfig(enabled=True),
+        tool_schema_store=store,
+    )
+    policy = tmp_path / "policy.lua"
+    policy.write_text('return function() return decision.respond(200, mcp.task_support() or "missing") end')
+    log = tmp_path / "records.jsonl"
+    app = create_proxy_application(
+        "http://localhost", policy, schema_validation=True, state_store=store, record_out=log
+    )
+    assert rpc(app, {}, "tools/call", {"name": "read"}) == 200
+    assert load_record_log(log)[0]["result"]["decision"]["body"] == "required"
+    assert replay_record_log(log)["ok"]
+    assert not upstream

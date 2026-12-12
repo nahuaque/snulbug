@@ -108,8 +108,9 @@ from .request_explanations import (
     upstream_response_observation,
 )
 from .response_policy import ResponsePolicyConfig, enforce_mcp_response_policy
-from .runtime import compile_lua_file
+from .runtime import compile_lua_file, parse_policy_body
 from .schema_policy import (
+    TOOL_METADATA_KEY_PREFIX,
     TOOL_SCHEMA_KEY_PREFIX,
     SchemaPolicyConfig,
     enforce_mcp_request_schema_policy,
@@ -312,7 +313,7 @@ class ReverseProxyApp:
             return
 
         body = await _read_body(receive)
-        request = _jsonrpc_request(body)
+        request = _jsonrpc_request(body, scope)
         schema_allowed, schema_request_metadata = enforce_mcp_request_schema_policy(
             request, config=self.schema_policy, tool_schema_store=self.tool_schema_store
         )
@@ -535,7 +536,7 @@ class ReverseProxyApp:
         try:
             target = self._target(scope)
             headers = _request_headers(scope.get("headers", []), self._upstream, lease_header=self.lease_policy.header)
-            request = _jsonrpc_request(body)
+            request = _jsonrpc_request(body, scope)
             if is_modern_request(request):
                 headers = modern_request_headers(headers, request)
             headers = apply_credential_header(headers, self.upstream_credential)
@@ -1060,9 +1061,8 @@ class McpFacadeProxyApp:
         controls = self._current_operational_controls()
         try:
             body = await _read_body(receive)
-            try:
-                request = json.loads(body.decode("utf-8")) if body else {}
-            except json.JSONDecodeError:
+            request = parse_policy_body(body, scope) if body else {}
+            if request is None:
                 await self._send_jsonrpc_error(send, request_id=None, code=-32700, message="invalid JSON-RPC body")
                 return
             if not isinstance(request, Mapping) or isinstance(request, list):
@@ -1725,10 +1725,7 @@ class McpFacadeProxyApp:
         progress_request_metadata: Mapping[str, Any],
         resource_request_metadata: Mapping[str, Any],
     ) -> None:
-        try:
-            request = json.loads(body.decode("utf-8")) if body else {}
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            request = {}
+        request = _jsonrpc_request(body, scope) or {}
         completion_allowed, completion_metadata = enforce_mcp_completion_request_policy(
             request if isinstance(request, Mapping) else None,
             config=self.completion_policy,
@@ -1970,7 +1967,7 @@ class McpFacadeProxyApp:
             headers = _request_headers(
                 scope.get("headers", []), parsed, content_length=len(body), lease_header=self.lease_policy.header
             )
-            request = _jsonrpc_request(body)
+            request = _jsonrpc_request(body, scope)
             if is_modern_request(request):
                 headers = modern_request_headers(headers, request)
             headers = apply_credential_header(headers, upstream.credential)
@@ -2336,7 +2333,7 @@ class StreamableHttpEdgeMiddleware:
         request: Any = None
         if self.config.require_session_id and not modern:
             body, replay_receive = await _capture_body(receive)
-            request = _jsonrpc_request(body)
+            request = _jsonrpc_request(body, scope)
             initialized = isinstance(request, Mapping) and request.get("method") in {"initialize", LEASE_RENEWAL_METHOD}
             if not initialized and not session_id:
                 await self._reject(
@@ -2470,7 +2467,7 @@ class McpParameterHeadersMiddleware:
                 protocol_error(None, -32600, "MCP request body exceeds the configured limit"), status=413
             )
         else:
-            request = _jsonrpc_request(body)
+            request = _jsonrpc_request(body, scope)
             try:
                 bindings = cached_header_bindings(request, self.store)
                 params = request.get("params", {}) if isinstance(request, Mapping) else {}
@@ -2521,7 +2518,7 @@ class McpProtocolMiddleware:
             await self.app(scope, receive, send)
             return
         body, replay_receive = await _capture_body(receive)
-        request = _jsonrpc_request(body)
+        request = _jsonrpc_request(body, scope)
         params = request.get("params") if isinstance(request, Mapping) else None
         meta = params.get("_meta") if isinstance(params, Mapping) else None
         requested = meta.get(PROTOCOL_VERSION_META) if isinstance(meta, Mapping) else None
@@ -2763,7 +2760,7 @@ class LeaseRenewalMiddleware:
             response = _json_response({"error": "request body exceeds configured limit"}, status=413)
             await _send_response(send, **response)
             return
-        request = _jsonrpc_request(body)
+        request = _jsonrpc_request(body, scope)
         if not request or request.get("method") != LEASE_RENEWAL_METHOD:
             # Renewal credentials are gateway-only, including when accidentally
             # attached to an ordinary MCP request.
@@ -2872,7 +2869,7 @@ class LeaseContextMiddleware:
             return
 
         body, replay_receive = await _capture_body(receive)
-        request = _jsonrpc_request(body)
+        request = _jsonrpc_request(body, scope)
         _allowed, lease_metadata = preview_mcp_lease_policy(
             request,
             scope,
@@ -2905,7 +2902,7 @@ class FacadeRouteContextMiddleware:
             return
 
         body, replay_receive = await _capture_body(receive)
-        request = _jsonrpc_request(body)
+        request = _jsonrpc_request(body, scope)
         upstream_context = self.facade.route_context_for_request(request)
         _set_proxy_metadata(scope, {"upstream_preview": upstream_context})
 
@@ -2933,7 +2930,7 @@ class McpIntentContextMiddleware:
             return
 
         body, replay_receive = await _capture_body(receive)
-        request = _jsonrpc_request(body)
+        request = _jsonrpc_request(body, scope)
         intent_context = _mcp_intent_context(request, self.tool_schema_store)
         if intent_context:
             _set_proxy_metadata(scope, {"intent": intent_context})
@@ -4915,7 +4912,7 @@ async def _forward_stream_http(
     timeout: float,
     lease_header: str = LEASE_HEADER,
 ):
-    request = _jsonrpc_request(body)
+    request = _jsonrpc_request(body, scope)
     headers = _request_headers(scope.get("headers", []), parsed, content_length=len(body), lease_header=lease_header)
     headers = modern_request_headers(headers, request)
     headers = apply_credential_header(headers, credential)
@@ -5015,14 +5012,9 @@ def _html_response(text: str, *, status: int = 200) -> dict[str, Any]:
     }
 
 
-def _jsonrpc_request(body: bytes) -> Mapping[str, Any] | None:
-    if not body:
-        return None
-    try:
-        payload = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return None
-    return payload if isinstance(payload, Mapping) and not isinstance(payload, list) else None
+def _jsonrpc_request(body: bytes, scope: Scope | None = None) -> Mapping[str, Any] | None:
+    payload = parse_policy_body(body, scope)
+    return payload if isinstance(payload, Mapping) else None
 
 
 def _mcp_request_metadata(request: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -5095,6 +5087,11 @@ def _mcp_intent_context(
                     tool["confidence"] = "high"
 
     intent = classify_mcp_tool(tool)
+    if tool_schema_store is not None:
+        encoded = tool_schema_store.get(f"{TOOL_METADATA_KEY_PREFIX}{tool_name}")
+        execution = _mapping(parse_policy_body(encoded)).get("execution") if encoded else None
+        if isinstance(execution, Mapping):
+            intent["execution"] = dict(execution)
     intent["source"] = "schema-cache" if "schema-cache" in intent.get("evidence_sources", []) else "name"
     return intent
 
@@ -5220,7 +5217,7 @@ def _internal_probe_metadata(scope: Scope, body: bytes) -> dict[str, Any] | None
     user_agent = _single_header(headers.get("user-agent"))
     if marker != INTERNAL_SHARE_STATUS_PROBE and user_agent != INTERNAL_SHARE_STATUS_USER_AGENT:
         return None
-    request = _jsonrpc_request(body)
+    request = _jsonrpc_request(body, scope)
     if not isinstance(request, Mapping):
         return None
     if request.get("id") != INTERNAL_SHARE_STATUS_REQUEST_ID or request.get("method") != "tools/list":

@@ -24,8 +24,10 @@ from .runtime import (
     CompiledLuaScript,
     LuaDecisionError,
     LuaDecisionTrace,
+    PolicyInput,
     compile_lua_file,
     compile_lua_script,
+    parse_policy_body,
 )
 from .state import BoundedPolicyState, DryRunStateStore, PolicyStateStore, StateLimits
 
@@ -134,7 +136,8 @@ class LuaMiddleware:
         script = self._script(child_scope)
         context = child_scope.get(self.config.context_scope_key, {})
         policy_state = self._state_for_request()
-        execution = script.decide_with_trace(request, context, policy_state)
+        inputs = PolicyInput(request, context, parse_policy_body(body, child_scope) if self.config.read_body else None)
+        execution = script.evaluate(inputs, policy_state)
         decision = execution.decision
         action = _validate_action(decision)
         if self.config.trace and action != "confirm":
@@ -144,8 +147,7 @@ class LuaMiddleware:
                 child_scope,
                 self.config.shadow_trace_scope_key,
                 self._shadow_script,
-                request,
-                context,
+                inputs,
                 active_decision=decision,
                 body_read=self.config.read_body,
                 shadow_state=self._shadow_state_for_request(),
@@ -486,15 +488,14 @@ def _attach_shadow_trace(
     scope: Scope,
     key: str,
     shadow_script: ScriptLoader,
-    request: Mapping[str, Any],
-    context: Mapping[str, Any],
+    inputs: PolicyInput,
     *,
     active_decision: Mapping[str, Any],
     body_read: bool,
     shadow_state: BoundedPolicyState | None,
 ) -> None:
     try:
-        shadow_trace = shadow_script(scope).decide_with_trace(request, context, shadow_state)
+        shadow_trace = shadow_script(scope).evaluate(inputs, shadow_state)
         _validate_action(shadow_trace.decision)
         comparison = compare_decisions(active_decision, shadow_trace.decision)
         payload = {

@@ -9,6 +9,7 @@ from typing import Any
 
 from .mcp_policy_bundles import write_mcp_policy_bundle
 from .mcp_schemas import MCP_SCHEMA_CATALOG_SCHEMA, discover_mcp_schemas, normalize_mcp_schema_catalog
+from .runtime import lua_literal
 
 MCP_SCHEMA_POLICY_SCHEMA = "snulbug.mcp-schema-policy.v1"
 MCP_SCHEMA_POLICY_VERSION = 1
@@ -364,47 +365,11 @@ local function is_empty(table_value)
   return next(table_value) == nil
 end
 
-local function is_array(value)
-  if type(value) ~= "table" then
-    return false
-  end
-  local count = 0
-  local max_index = 0
-  for key, _ in pairs(value) do
-    if type(key) ~= "number" then
-      return false
-    end
-    count = count + 1
-    if key > max_index then
-      max_index = key
-    end
-  end
-  return count == max_index
-end
-
 local function value_matches_type(value, expected)
-  if expected == "string" then
-    return type(value) == "string"
-  end
-  if expected == "number" then
-    return type(value) == "number"
-  end
   if expected == "integer" then
     return type(value) == "number" and math.floor(value) == value
   end
-  if expected == "boolean" then
-    return type(value) == "boolean"
-  end
-  if expected == "object" then
-    return type(value) == "table" and not is_array(value)
-  end
-  if expected == "array" then
-    return is_array(value)
-  end
-  if expected == "null" then
-    return value == nil
-  end
-  return true
+  return mcp.json_type(value) == expected
 end
 
 local function starts_with(value, prefix)
@@ -915,15 +880,15 @@ def _lua_tool_policies(tools: Sequence[_ToolPolicy]) -> str:
     for tool in tools:
         lines.extend(
             [
-                f"  [{json.dumps(tool.name)}] = {{",
+                f"  [{lua_literal(tool.name)}] = {{",
                 f"    required = {_lua_set(tool.required)},",
                 f"    allowed = {_lua_set(tool.allowed)},",
                 f"    closed = {_lua_bool(tool.closed)},",
                 f"    types = {_lua_string_map(tool.types)},",
                 f"    enums = {_lua_enum_map(tool.enums)},",
                 f"    path_keys = {_lua_set(tool.path_keys)},",
-                f"    risk = {json.dumps(tool.risk['level'])},",
-                f"    action = {json.dumps(tool.action)},",
+                f"    risk = {lua_literal(tool.risk['level'])},",
+                f"    action = {lua_literal(tool.action)},",
                 "  },",
             ]
         )
@@ -934,7 +899,7 @@ def _lua_tool_policies(tools: Sequence[_ToolPolicy]) -> str:
 def _token_check(model: _SchemaPolicyModel) -> str:
     if model.token is None and model.token_env is None:
         return ""
-    escaped_token = json.dumps(model.token or DEFAULT_SCHEMA_POLICY_TOKEN)
+    escaped_token = lua_literal(model.token or DEFAULT_SCHEMA_POLICY_TOKEN)
     if model.token_env:
         token_key = _lua_identifier(model.token_env)
         assignment = f"  local token = context.{token_key} or {escaped_token}"
@@ -960,7 +925,7 @@ def _lua_set(values: set[str]) -> str:
         return "{}"
     lines = ["{"]
     for value in sorted(values):
-        lines.append(f"  [{json.dumps(value)}] = true,")
+        lines.append(f"  [{lua_literal(value)}] = true,")
     lines.append("}")
     return "\n".join(lines)
 
@@ -970,7 +935,7 @@ def _lua_array(values: Sequence[str]) -> str:
         return "{}"
     lines = ["{"]
     for value in values:
-        lines.append(f"  {json.dumps(value)},")
+        lines.append(f"  {lua_literal(value)},")
     lines.append("}")
     return "\n".join(lines)
 
@@ -980,7 +945,7 @@ def _lua_string_map(values: Mapping[str, str]) -> str:
         return "{}"
     lines = ["{"]
     for key, value in sorted(values.items()):
-        lines.append(f"  [{json.dumps(key)}] = {json.dumps(value)},")
+        lines.append(f"  [{lua_literal(key)}] = {lua_literal(value)},")
     lines.append("}")
     return "\n".join(lines)
 
@@ -990,7 +955,7 @@ def _lua_enum_map(values: Mapping[str, Sequence[Any]]) -> str:
         return "{}"
     lines = ["{"]
     for key, enum_values in sorted(values.items()):
-        lines.append(f"  [{json.dumps(key)}] = {_lua_value_set(enum_values)},")
+        lines.append(f"  [{lua_literal(key)}] = {_lua_value_set(enum_values)},")
     lines.append("}")
     return "\n".join(lines)
 
@@ -1000,7 +965,7 @@ def _lua_value_set(values: Sequence[Any]) -> str:
         return "{}"
     lines = ["{"]
     for value in values:
-        lines.append(f"  [{json.dumps(value)}] = true,")
+        lines.append(f"  [{lua_literal(value)}] = true,")
     lines.append("}")
     return "\n".join(lines)
 

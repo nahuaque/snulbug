@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -16,6 +15,7 @@ from .policy_review import (
     policy_capability_surface,
 )
 from .recorder import RECORD_TYPE, load_record_log
+from .runtime import lua_literal
 from .simulator import simulate_policy
 
 
@@ -706,7 +706,7 @@ def _lua_set(values: set[str]) -> str:
         return "{}"
     lines = ["{"]
     for value in sorted(values):
-        lines.append(f"  [{json.dumps(value)}] = true,")
+        lines.append(f"  [{lua_literal(value)}] = true,")
     lines.append("}")
     return "\n".join(lines)
 
@@ -716,7 +716,7 @@ def _lua_nested_set(values: Mapping[str, set[str]]) -> str:
         return "{}"
     lines = ["{"]
     for key in sorted(values):
-        lines.append(f"  [{json.dumps(key)}] = {_lua_set(values[key])},")
+        lines.append(f"  [{lua_literal(key)}] = {_lua_set(values[key])},")
     lines.append("}")
     return "\n".join(lines)
 

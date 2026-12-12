@@ -27,7 +27,7 @@ The `request` table contains:
 
 The `context` table is copied from `scope["lua"]` when present. Actions can merge new context into the downstream ASGI scope.
 
-The `state` table is available only when a state store is configured. It exposes `get`, `put`, `delete`, `incr`, and `cas`.
+The `state` argument is `nil` without a configured store. With a store it exposes `get`, `put`, `delete`, `incr`, and `cas`.
 
 ## MCP helpers
 
@@ -51,6 +51,7 @@ end
 Available helpers:
 
 - `mcp.body(request)`: parsed JSON-RPC body table, or `nil` for missing/malformed JSON.
+- `mcp.json_type(value)`: JSON type of a parsed value, including `"array"`, `"object"`, and `"null"`. A missing field returns `"nil"`. The gateway decodes the bounded body before running Lua, outside the instruction budget.
 - `mcp.call(request)`: normalized JSON-RPC call table with `method`, `params`, `args`, `tool`, `id`, `batch`, `invalid`, `error`, `is_tool_call`, `is_read`, `is_write`, `is_task_augmented`, `is_task_method`, `is_task_notification`, `is_task_request`, `is_completion_request`, `is_progress_notification`, `is_cancelled_notification`, `is_resource_subscription`, `is_resource_notification`, `is_server_to_client_request`, `is_sampling_request`, `is_elicitation_request`, `is_roots_request`, `task_id`, `task_status`, `task_operation`, `task_ttl_ms`, `related_task_id`, `progress_token`, `resource_uri`, and `resource_operation` fields.
 - `mcp.arg(request_or_call, key)`: read one tool/prompt argument from a request or normalized call.
 - `mcp.arg_keys(request_or_call)`: sorted list of observed tool/prompt argument keys.
