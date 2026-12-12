@@ -15,7 +15,6 @@ from .runtime import CompiledLuaScript, LuaDecisionError, LuaRuntimeError, compi
 from .simulator import normalize_request
 from .state import BoundedPolicyState, SnapshotStateStore
 
-_ACTIONS = {"continue", "set_context", "rewrite", "respond", "reject", "challenge", "redirect", "rate_limit", "confirm"}
 _COMPARE_FIELDS = (
     "action",
     "status",
@@ -224,11 +223,6 @@ def _execute_policy(
         state = BoundedPolicyState(snapshot_store) if snapshot_store is not None else None
         trace = script.decide_with_trace(request, context, state)
         action = trace.decision["action"]
-        if action not in _ACTIONS:
-            raise LuaDecisionError(
-                "Lua action must be one of continue, set_context, rewrite, respond, reject, "
-                f"challenge, redirect, rate_limit, confirm; got {action!r}"
-            )
         result = {
             "ok": True,
             "action": action,

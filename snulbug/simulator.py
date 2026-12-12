@@ -17,20 +17,8 @@ from .cli_helpers import (
     write_json_output,
     write_result_output,
 )
-from .runtime import LuaDecisionError, compile_lua_file
+from .runtime import compile_lua_file
 from .state import BoundedPolicyState, SnapshotStateStore
-
-_ACTIONS = {
-    "continue",
-    "set_context",
-    "rewrite",
-    "respond",
-    "reject",
-    "challenge",
-    "redirect",
-    "rate_limit",
-    "confirm",
-}
 
 
 def simulate_policy(
@@ -54,11 +42,6 @@ def simulate_policy(
     state = BoundedPolicyState(snapshot_store) if snapshot_store is not None else None
     trace = script.decide_with_trace(normalized_request, context or {}, state)
     action = trace.decision["action"]
-    if action not in _ACTIONS:
-        raise LuaDecisionError(
-            "Lua action must be one of continue, set_context, rewrite, respond, reject, "
-            f"challenge, redirect, rate_limit, confirm; got {action!r}"
-        )
     result = {
         "action": action,
         "decision": trace.decision,

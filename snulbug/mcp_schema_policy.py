@@ -426,7 +426,10 @@ local function target_allowed(method, target)
 end
 
 local function validate_tool_arguments(tool, arguments, policy)
-  if type(arguments) ~= "table" then
+  if arguments ~= nil and mcp.json_type(arguments) ~= "object" then
+    return reject(400, "MCP tool arguments must be an object: " .. tool, "mcp.schema.arguments_invalid")
+  end
+  if arguments == nil then
     if not is_empty(policy.required) then
       return reject(400, "MCP tool arguments are required: " .. tool, "mcp.schema.arguments_required")
     end

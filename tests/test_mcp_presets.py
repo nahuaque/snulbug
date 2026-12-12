@@ -206,6 +206,23 @@ def test_tunnel_safe_preset_enforces_invite_capability_labels(tmp_path):
     assert git_mutation["decision"]["reason_code"] == "mcp.tunnel_safe_git_write_blocked"
     assert search["action"] == "rate_limit"
 
+    def composed(tool, path, labels):
+        return simulate_policy(
+            policy,
+            _mcp_tool_request(tool, {"path": path}),
+            context={"lease": {**base_context["lease"], "capabilities": labels}},
+        )["action"]
+
+    labels = ["docs_review", "project_search"]
+    assert composed("read_file", "src/main.py", ["docs_review"]) == "reject"
+    assert composed("read_file", "src/main.py", ["project_search"]) == "rate_limit"
+    for grants in (labels, list(reversed(labels))):
+        assert composed("read_file", "src/main.py", grants) == "rate_limit"
+        assert composed("read_file", "docs/.env", grants) == "reject"
+        assert composed("read_file", "../other", grants) == "reject"
+        assert composed("write_file", "docs/new.md", grants) == "reject"
+    assert composed("git_push", "README.md", [*labels, "git_inspection", "low_risk_tools"]) == "reject"
+
 
 def test_generate_mcp_preset_can_use_context_token_env(tmp_path):
     output_path = tmp_path / "policy.snulbug"

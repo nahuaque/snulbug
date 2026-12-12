@@ -86,6 +86,10 @@ def test_generated_policy_distinguishes_empty_objects_arrays_and_null(tmp_path):
         request = _request("tools/call", {"name": "read_file", "arguments": {**args, **update}})
         result = simulate_policy(tmp_path / "policy/policy.lua", request)
         assert result["action"] == ("reject" if update else "continue")
+    for arguments in [None, [], ""]:
+        request = _request("tools/call", {"name": "read_file", "arguments": arguments})
+        result = simulate_policy(tmp_path / "policy/policy.lua", request)
+        assert result["decision"]["reason_code"] == "mcp.schema.arguments_invalid"
 
 
 def test_score_mcp_schema_catalog_returns_tool_risk_summary():

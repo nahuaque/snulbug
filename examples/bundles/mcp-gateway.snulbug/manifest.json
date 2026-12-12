@@ -19,7 +19,7 @@
         "decision.context.gateway": "mcp",
         "decision.context.method": "tools/call",
         "decision.context.tool": "safe_read_file",
-        "decision.key": "mcp:token:local-dev-secret",
+        "decision.key": "sha256:0e868648ba94ed6e0be289684765a8f1611d37b89597169669712eddf744fc69",
         "decision.limit": 5,
         "decision.reason_code": "mcp.rate_limit"
       }

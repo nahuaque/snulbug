@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from inspect import isawaitable
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 from urllib.parse import urlencode
 
 from .mcp_capabilities import (
@@ -40,18 +40,6 @@ ScriptLoader = Callable[[Scope], CompiledLuaScript]
 ConfirmHandler = Callable[
     [Mapping[str, Any], Mapping[str, Any], Scope],
     Awaitable[Mapping[str, Any]] | Mapping[str, Any],
-]
-
-DecisionAction = Literal[
-    "continue",
-    "set_context",
-    "rewrite",
-    "respond",
-    "reject",
-    "challenge",
-    "redirect",
-    "rate_limit",
-    "confirm",
 ]
 
 
@@ -148,7 +136,7 @@ class LuaMiddleware:
                 key.removeprefix(self.state_key_prefix): value for key, value in initial.items() if value is not None
             }
         decision = execution.decision
-        action = _validate_action(decision)
+        action = decision["action"]
         if self.config.trace and action != "confirm":
             _attach_trace(child_scope, self.config.trace_scope_key, execution, body_read=self.config.read_body)
         if self._shadow_script is not None:
@@ -349,18 +337,9 @@ class LuaMiddleware:
         )
 
     def _enforce_rate_limit(self, decision: Mapping[str, Any]) -> dict[str, Any]:
-        if self.state_store is None:
-            raise LuaDecisionError("Lua rate_limit action requires a configured state_store")
-
-        key = decision.get("key")
-        if key is None:
-            raise LuaDecisionError("Lua rate_limit action requires field 'key'")
-        limit = int(decision.get("limit", 0))
-        window = int(decision.get("window", 0))
-        if limit <= 0:
-            raise LuaDecisionError("Lua rate_limit field 'limit' must be positive")
-        if window <= 0:
-            raise LuaDecisionError("Lua rate_limit field 'window' must be positive")
+        key = decision["key"]
+        limit = decision["limit"]
+        window = decision["window"]
 
         now = time.time()
         bucket = int(now // window)
@@ -440,27 +419,7 @@ def _scope_to_request(scope: Scope, body: bytes | None) -> dict[str, Any]:
     return request
 
 
-def _validate_action(decision: Mapping[str, Any]) -> DecisionAction:
-    action = decision.get("action", "continue")
-    if action not in {
-        "continue",
-        "set_context",
-        "rewrite",
-        "respond",
-        "reject",
-        "challenge",
-        "redirect",
-        "rate_limit",
-        "confirm",
-    }:
-        raise LuaDecisionError(
-            "Lua action must be one of continue, set_context, rewrite, respond, reject, "
-            f"challenge, redirect, rate_limit, confirm; got {action!r}"
-        )
-    return action  # type: ignore[return-value]
-
-
-def _confirmation_required(action: DecisionAction, decision: Mapping[str, Any]) -> bool:
+def _confirmation_required(action: str, decision: Mapping[str, Any]) -> bool:
     return action == "confirm" or (action == "reject" and _rejection_confirmation_requested(decision))
 
 
@@ -505,7 +464,6 @@ def _attach_shadow_trace(
 ) -> None:
     try:
         shadow_trace = shadow_script(scope).evaluate(inputs, shadow_state)
-        _validate_action(shadow_trace.decision)
         comparison = compare_decisions(active_decision, shadow_trace.decision)
         payload = {
             "ok": True,
@@ -647,22 +605,14 @@ def _confirm_final_decision(
 def _apply_rewrite(scope: Scope, decision: Mapping[str, Any]) -> None:
     path = decision.get("path")
     if path is not None:
-        if not isinstance(path, str) or not path.startswith("/"):
-            raise LuaDecisionError("Lua rewrite field 'path' must be an absolute path string")
         scope["path"] = path
         scope["raw_path"] = path.encode("utf-8")
 
     query = decision.get("query")
     query_string = decision.get("query_string")
-    if query is not None and query_string is not None:
-        raise LuaDecisionError("Lua rewrite may set either 'query' or 'query_string', not both")
     if query is not None:
-        if not isinstance(query, Mapping):
-            raise LuaDecisionError("Lua rewrite field 'query' must be a table/object")
         query_string = urlencode({str(key): str(value) for key, value in query.items()})
     if query_string is not None:
-        if not isinstance(query_string, str):
-            raise LuaDecisionError("Lua rewrite field 'query_string' must be a string")
         scope["query_string"] = query_string.encode("ascii")
 
     header_updates = decision.get("headers")
@@ -714,12 +664,8 @@ def _challenge_response(decision: Mapping[str, Any]) -> tuple[int, list[tuple[by
 
 
 def _redirect_response(decision: Mapping[str, Any]) -> tuple[int, list[tuple[bytes, bytes]], bytes]:
-    location = decision.get("location")
-    if not isinstance(location, str) or not location:
-        raise LuaDecisionError("Lua redirect action requires non-empty field 'location'")
-    status = int(decision.get("status", 307))
-    if status not in {301, 302, 303, 307, 308}:
-        raise LuaDecisionError("Lua redirect field 'status' must be one of 301, 302, 303, 307, 308")
+    location = decision["location"]
+    status = decision.get("status", 307)
     headers = [(b"location", location.encode("latin-1"))]
     headers.extend(_decision_headers(decision.get("headers")))
     return status, headers, _body_bytes(decision.get("body", ""))
@@ -787,15 +733,10 @@ def _rewrite_body_bytes(decision: Mapping[str, Any], *, body_was_read: bool) -> 
     has_body_base64 = "body_base64" in decision
     if not has_body and not has_body_base64:
         return None
-    if has_body and has_body_base64:
-        raise LuaDecisionError("Lua rewrite may set either 'body' or 'body_base64', not both")
     if not body_was_read:
         raise LuaDecisionError("Lua rewrite body replacement requires LuaConfig(read_body=True)")
     if has_body_base64:
-        try:
-            return base64.b64decode(str(decision["body_base64"]), validate=True)
-        except Exception as exc:
-            raise LuaDecisionError("Lua rewrite field 'body_base64' must be valid base64") from exc
+        return base64.b64decode(decision["body_base64"], validate=True)
     return _body_bytes(decision.get("body"))
 
 

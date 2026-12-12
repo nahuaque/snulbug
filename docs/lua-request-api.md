@@ -271,6 +271,13 @@ the underlying action supports them. Confirmation options such as `prompt`,
 `remember_key`, and `timeout_seconds` are also available for `decision.confirm`
 and confirmable `decision.reject` results.
 
+The simulator, promotion checks, shadow evaluation, and live middleware use the
+same decision validator. For example, a rate limit needs a nonempty string or
+integer key and positive integer `limit` and `window`. A rewrite must use an
+absolute path and cannot combine `query` with `query_string` or `body` with
+`body_base64`. Live enforcement still needs a state store for rate limits and
+body reading enabled for body replacement.
+
 ## Access Reason Builders
 
 The `access` table builds standardized auth and lease denials for Lua policies.
@@ -726,6 +733,11 @@ Available helpers:
 - `lease.require(options)`: return `nil` when no lease is needed or the active
   lease covers the request, otherwise a standardized `access.lease_required`
   or `access.expired_lease` rejection.
+
+In the tunnel-safe preset, grants are additive. A lease with both
+`docs_review` and `project_search` can search project sources outside the
+docs directory. Project boundaries, secret paths, and generated paths are
+checked before matching individual grants.
 
 Declare the labels a policy supports before returning the request handler:
 

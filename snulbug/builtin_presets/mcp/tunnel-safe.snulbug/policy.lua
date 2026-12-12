@@ -167,28 +167,24 @@ local function allow_tool_call(request, call)
     return blocked
   end
 
+  -- Shared safeguards apply to every grant. Within them, grants are additive.
+  blocked = workspace_guards(request, call, { "." })
+  if blocked ~= nil then
+    return blocked
+  end
+
   if lease.has_capability("project_readonly") and tool_is_listed(call.tool, allowed_tools) then
-    return workspace_guards(request, call, { "." })
+    return nil
   end
 
-  if lease.has_capability("docs_review") then
-    blocked = workspace_guards(request, call, docs_paths)
-    if blocked ~= nil then
-      return blocked
+  local denial
+  local search = lease.has_capability("project_search")
+  if (search or lease.has_capability("docs_review")) and intent.has_category({ "read", "filesystem.read" }) then
+    if not search then
+      denial = workspace_guards(request, call, docs_paths)
     end
-    if intent.has_category({ "read", "filesystem.read" }) then
-      return blocks_dangerous_intent(call)
-    end
-  end
-
-  if lease.has_capability("project_search") then
-    blocked = workspace_guards(request, call, { "." })
-    if blocked ~= nil then
-      return blocked
-    end
-    if intent.has_category({ "read", "filesystem.read" }) then
-      return blocks_dangerous_intent(call)
-    end
+    denial = denial or blocks_dangerous_intent(call)
+    if denial == nil then return nil end
   end
 
   if lease.has_capability("git_inspection") then
@@ -197,19 +193,17 @@ local function allow_tool_call(request, call)
       return nil
     end
     if blocked.reason_code ~= "lease.capability_missing" then
-      return blocked
+      denial = denial or blocked
     end
   end
 
   if lease.has_capability("low_risk_tools") then
-    blocked = workspace_guards(request, call, { "." })
-    if blocked ~= nil then
-      return blocked
-    end
-    return low_risk_blocks(call)
+    blocked = low_risk_blocks(call)
+    if blocked == nil then return nil end
+    denial = denial or blocked
   end
 
-  return reject_capability(call)
+  return denial or reject_capability(call)
 end
 
 local function allow_with_rate_limit(token, call)

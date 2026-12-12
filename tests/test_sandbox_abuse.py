@@ -52,6 +52,14 @@ def test_lua_sandbox_require_bypass_attempt_fails_closed():
     assert script.decide({}) == {"action": "continue"}
 
 
+def test_instruction_limit_applies_to_policy_initialization():
+    with pytest.raises(LuaRuntimeError, match="instruction limit"):
+        compile_lua_script(
+            "local sum = 0; for i = 1, 100000 do sum = sum + i end; return function() end",
+            instruction_limit=1_000,
+        )
+
+
 def test_lua_sandbox_debug_hook_evasion_attempt_still_hits_instruction_limit():
     script = compile_lua_script(
         """
