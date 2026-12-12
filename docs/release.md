@@ -39,7 +39,7 @@ These checks do not certify client/provider E2E interoperability. For 0.2.x,
 2025-11-25 remains the default and 2026-07-28 remains an opt-in preview.
 
 Before publishing, include all new modules, docs, tests, and fixtures in the
-release commit and require green CI on Python 3.10, 3.11, 3.12, and 3.13. Local
+release commit and require green CI on Python 3.10 through 3.15. Local
 QA alone does not establish the remote CI result. Publish both indexes from the
 same reviewed commit; do not move the branch between TestPyPI and PyPI runs.
 

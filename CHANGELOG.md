@@ -6,6 +6,7 @@ The format is based on Keep a Changelog, and this project follows semantic versi
 
 ## [Unreleased]
 
+- Add Python 3.14 and 3.15 support and run release QA on both in CI.
 - Keep console secrets off redirected output and support a private secret file for unattended console access.
 - Match Tailscale provider hints and share readiness against the actual `.ts.net` domain.
 - Declare read-only CI permissions and group routine minor and patch dependency updates through Dependabot's uv support.

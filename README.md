@@ -92,7 +92,9 @@ uv run pytest
 The examples below use the installed `snulbug` command. If you are working from
 the checkout without installing the tool, prefix commands with `uv run`.
 
-`snulbug` supports Python 3.10 through 3.13.
+`snulbug` supports Python 3.10 through 3.15. On Python 3.15, installation
+may require a C compiler and Python development headers to build Lupa from
+source. For a wheel-only install, use Python 3.14.
 
 ## Golden Path
 
